@@ -40,6 +40,7 @@ class NormalizedLevel:
     workshop_required: Optional[int] = None
     barracks_required: Optional[int] = None
     dark_barracks_required: Optional[int] = None
+    squad_barracks_required: Optional[int] = None
     supercharge: bool = False
 
 @dataclass

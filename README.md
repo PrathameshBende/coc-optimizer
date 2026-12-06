@@ -119,7 +119,7 @@ If you are on **Wayland** (most modern distros), the Alt+F2 → r trick may not 
 python3 run_pipeline.py village_export.json
 ```
 
-This reads `village_export.json` (your village's current state) and the game data in `clash-of-clans-data/`, generates all possible upgrades, runs the CP-SAT solver, and writes the optimal schedule to `schedule.json`.
+This reads `village_export.json` (your village's current state) and the game data (see [Game data](#game-data)), generates all possible upgrades, runs the CP-SAT solver, and writes the optimal schedule to `schedule.json`.
 
 **Output example:**
 ```
@@ -168,7 +168,7 @@ Runtime files in the repo root: `state.json`, `pos.json` (position + compact mod
 ### Step-by-step
 
 ```
-village_export.json      clash-of-clans-data/data/home/
+village_export.json      data/clashking/ (auto-updated)
         |                           |
         v                           v
   [generate_tasks()] ←── [parse_all_metadata()]
@@ -183,7 +183,7 @@ village_export.json      clash-of-clans-data/data/home/
   schedule.json (optimal order + timing)
 ```
 
-1. **Metadata parsing** (`parsers/`) — Scans game data JSON files in `clash-of-clans-data/data/home/` to extract every upgradable item's name, data ID, levels, durations, and prerequisites (town hall level, lab level, etc.)
+1. **Metadata parsing** (`parsers/`) — Reads the game data (ClashKingAssets, or the local `clash-of-clans-data/` fallback) to extract every upgradable item's name, data ID, levels, durations, and prerequisites (town hall level, lab level, etc.)
 2. **Task graph generation** (`task_generator.py`) — Given your village's current levels, generates all upgrade tasks that are not yet complete. Each building/troop/pet can have multiple sequential levels, and each level has dependencies on infrastructure levels
 3. **CP-SAT optimization** (`exact_scheduler.py`) — Assigns tasks to machines (builders/lab/pet house) with:
    - **Machine capacity**: 5 builders, 1 lab, 1 pet house
@@ -250,7 +250,19 @@ village_export.json      clash-of-clans-data/data/home/
 |------|---------|
 | `village_export.json` | Your village's current state (you provide this) |
 | `schedule.json` | Generated optimal schedule (pipeline output) |
-| `clash-of-clans-data/` | Game data files (required, contains upgrade costs/requirements) |
+| `data/clashking/` | Game data downloaded from ClashKingAssets (auto-refreshed, not committed) |
+| `clash-of-clans-data/` | Optional fallback game data (chiefpansancolt/clash-of-clans-data) |
+| `update_data.py` | Downloads/refreshes the ClashKingAssets game data |
+
+---
+
+## Game data
+
+Upgrade times, requirements and building counts come from **[ClashKingAssets](https://github.com/ClashKingInc/ClashKingAssets)**, which extracts them straight from Supercell's game files and is updated with each game update (TH19 landed the day before release). Its ids are the same ids used in the in-game village export, so nothing is matched by name.
+
+- Downloaded to `data/clashking/` on first run, refreshed automatically when older than 3 days; `schedule.json` records which data commit was used (`data_source`).
+- Super troops and seasonal troops are skipped (not researchable); walls are skipped (bought, not timed); supercharges are not scheduled yet.
+- The previous source, [chiefpansancolt/clash-of-clans-data](https://github.com/chiefpansancolt/clash-of-clans-data), is hand-maintained and lags game updates. It is still supported as a fallback (`COC_DATA_SOURCE=local`).
 
 ---
 
@@ -278,7 +290,9 @@ The Python pipeline reads configuration from `pipeline-config.json` if it exists
 | `machine.builder_count` | `COC_BUILDER_COUNT` | 5 | Number of builders |
 | `machine.lab_count` | `COC_LAB_COUNT` | 1 | Number of laboratories |
 | `machine.pet_count` | `COC_PET_COUNT` | 1 | Number of pet houses |
-| `paths.data_dir` | `COC_DATA_DIR` | `clash-of-clans-data/data/home` | Game data files location |
+| `paths.data_source` | `COC_DATA_SOURCE` | `clashking` | `clashking` (auto-updated) or `local` (use `data_dir`) |
+| `paths.data_max_age_days` | — | 3 | Refresh ClashKingAssets data when older than this |
+| `paths.data_dir` | `COC_DATA_DIR` | `clash-of-clans-data/data/home` | Fallback / `local` game data location |
 | `paths.schedule_file` | `COC_SCHEDULE_FILE` | `schedule.json` | Output path for schedule |
 | `paths.village_export_file` | `COC_VILLAGE_FILE` | `village_export.json` | Input village export |
 | `solver.time_limit_seconds` | `COC_SOLVER_TIME_LIMIT` | 60 | Max seconds the solver runs |
@@ -313,13 +327,12 @@ Run `bash install.sh` from inside the repo directory, then reload GNOME Shell.
 
 Make sure you have a `village_export.json` file in the repo root. You can get one from the Clash of Clans API or use the sample one included.
 
-### "Error: Data directory not found"
+### "Could not download game data"
 
-The `clash-of-clans-data/` directory must be present. If you cloned without `--recurse-submodules`, it might be empty. Run:
+The pipeline downloads game data from ClashKingAssets on first run and refreshes it every few days. Offline, it keeps using the last downloaded copy; with no copy at all it falls back to `clash-of-clans-data/` if present. To refresh by hand:
 ```bash
-git submodule update --init --recursive
+python3 update_data.py --force
 ```
-Or download the game data files from the Clash of Clans developer portal.
 
 ### "No tasks generated"
 

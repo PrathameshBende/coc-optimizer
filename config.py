@@ -24,6 +24,9 @@ class MachineConfig:
 @dataclass
 class PathConfig:
     data_dir: str = ""
+    data_source: str = "clashking"          # "clashking" (auto-updated) or "local" (data_dir)
+    clashking_dir: str = "data/clashking"
+    data_max_age_days: float = 3
     schedule_file: str = "schedule.json"
     village_export_file: str = "village_export.json"
     completed_tasks_file: str = "completed_tasks.json"
@@ -98,6 +101,8 @@ class ConfigManager:
             overrides.setdefault("machine", {})["pet_count"] = int(pet_count)
         
         # Paths
+        if data_source := os.getenv("COC_DATA_SOURCE"):
+            overrides.setdefault("paths", {})["data_source"] = data_source
         if data_dir := os.getenv("COC_DATA_DIR"):
             overrides.setdefault("paths", {})["data_dir"] = data_dir
         if schedule_file := os.getenv("COC_SCHEDULE_FILE"):
@@ -144,6 +149,9 @@ class ConfigManager:
         # Path config
         path_data = data.get("paths", {})
         config.paths.data_dir = path_data.get("data_dir", str(Path(__file__).parent / "clash-of-clans-data/data/home"))
+        config.paths.data_source = path_data.get("data_source", "clashking")
+        config.paths.clashking_dir = path_data.get("clashking_dir", str(Path(__file__).parent / "data" / "clashking"))
+        config.paths.data_max_age_days = float(path_data.get("data_max_age_days", 3))
         config.paths.schedule_file = path_data.get("schedule_file", str(Path(__file__).parent / "schedule.json"))
         config.paths.village_export_file = path_data.get("village_export_file", str(Path(__file__).parent / "village_export.json"))
         config.paths.completed_tasks_file = path_data.get("completed_tasks_file", str(Path(__file__).parent / "completed_tasks.json"))

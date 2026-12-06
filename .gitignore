@@ -18,6 +18,7 @@ __pycache__/
 
 # Game data (large, not part of the source repo)
 clash-of-clans-data/
+data/clashking/
 
 # Backups
 backups/

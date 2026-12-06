@@ -12,6 +12,7 @@ from config import config
 from logging_utils import pipeline_logger
 from validation import data_validator, file_validator
 from cache import metadata_cache
+from update_data import ensure_data, read_meta
 
 MACHINE_COUNTS = {
     ResourceType.BUILDER: config.config.machine.builder_count,
@@ -73,6 +74,23 @@ def apply_running(tasks: list[Task], running: dict, now: int):
     return tasks, blockers
 
 
+def resolve_data_dir(local_dir: str) -> tuple[Path, str]:
+    """Pick the game data: auto-updated ClashKingAssets, else the local clash-of-clans-data copy."""
+    paths = config.config.paths
+    if paths.data_source == "clashking":
+        ck = Path(paths.clashking_dir)
+        if ensure_data(ck, paths.data_max_age_days, log=pipeline_logger.logger.info):
+            meta = read_meta(ck)
+            return ck, f"ClashKingAssets {meta.get('commit', '')} {meta.get('commit_date', '')[:10]}".strip()
+        pipeline_logger.logger.warning("ClashKingAssets data unavailable — falling back to local data dir")
+    local = Path(local_dir)
+    if not local.exists():
+        local = Path(__file__).parent / local_dir
+    if not local.exists():
+        raise FileNotFoundError(f"Data directory not found: {local_dir}")
+    return local, f"local: {local}"
+
+
 def run_pipeline(export_path: str, data_dir: str, output_path: str = None):
     now = int(time.time())  # every offset in schedule.json is relative to this
     output_path = output_path or config.config.paths.schedule_file
@@ -80,13 +98,9 @@ def run_pipeline(export_path: str, data_dir: str, output_path: str = None):
         export_path_obj = Path(export_path)
         if not export_path_obj.exists():
             raise FileNotFoundError(f"Village export file not found: {export_path_obj}")
-        data_dir_path = Path(data_dir)
-        if not data_dir_path.exists():
-            data_dir_path = Path(__file__).parent / data_dir
-            if not data_dir_path.exists():
-                raise FileNotFoundError(f"Data directory not found: {data_dir}")
-
-        pipeline_logger.log_pipeline_start(export_path, data_dir)
+        data_dir_path, data_label = resolve_data_dir(data_dir)
+        pipeline_logger.log_pipeline_start(export_path, str(data_dir_path))
+        pipeline_logger.logger.info(f"Game data: {data_label}")
 
         metadata = metadata_cache.get_metadata(str(data_dir_path))
         if metadata is None:
@@ -163,6 +177,7 @@ def run_pipeline(export_path: str, data_dir: str, output_path: str = None):
             "pool_finish_days": {k: v / 86400 for k, v in pool_finish.items()},
             "solve_seconds": round(solve_seconds, 1),
             "export_timestamp": export_data.get("timestamp"),
+            "data_source": data_label,
             "resources": {},
         }
         for m_id, tasks in sorted(machine_tasks.items()):

@@ -9,6 +9,7 @@ INFRA_KEYS = {
     "Laboratory": "Lab", "Pet House": "PetHouse", "Hero Hall": "HeroHall",
     "Blacksmith": "Blacksmith", "Dark Spell Factory": "DSF", "Spell Factory": "SF",
     "Workshop": "Workshop", "Barracks": "Barracks", "Dark Barracks": "DarkBarracks",
+    "Squad Barracks": "SquadBarracks",
 }
 
 
@@ -175,6 +176,7 @@ def generate_tasks(export_data: dict, metadata: list[NormalizedTaskMetadata], no
         ("pet_house_required", "PetHouse"), ("dark_spell_factory_required", "DSF"),
         ("spell_factory_required", "SF"), ("workshop_required", "Workshop"),
         ("barracks_required", "Barracks"), ("dark_barracks_required", "DarkBarracks"),
+        ("squad_barracks_required", "SquadBarracks"),
     ]
 
     def regular_ok(lm) -> bool:

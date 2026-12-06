@@ -96,6 +96,23 @@ def get_max_possible_infra(state, metadata, current_infra) -> dict[str, int]:
     return max_infra
 
 
+BUILDERS_HUT_ID = 1000015
+BOB_HUT_ID = 1000064   # B.O.B's Hut: the 6th home-village builder
+
+
+def detect_builder_count(export_data: dict) -> int:
+    """Builders = built Builder's Huts + B.O.B's Hut (if unlocked)."""
+    huts = bob = 0
+    for e in export_data.get("buildings", []):
+        if not isinstance(e, dict) or e.get("lvl", 0) < 1:
+            continue
+        if e.get("data") == BUILDERS_HUT_ID:
+            huts += e.get("cnt", 1) or 1
+        elif e.get("data") == BOB_HUT_ID:
+            bob = 1
+    return huts + bob
+
+
 def allowed_count(count_by_th: Optional[dict[int, int]], th: int) -> int:
     """How many of a building this Town Hall allows (largest TH entry <= th)."""
     if not count_by_th:
@@ -179,5 +196,22 @@ def generate_tasks(export_data: dict, metadata: list[NormalizedTaskMetadata], no
             insts.append({"lvl": 0, "remaining": 0})
         for idx, inst in enumerate(insts):
             emit_chain(item, idx, inst, regular_ok, regular_deps)
+
+    # --- PASS 3: in-progress upgrades on things the game data doesn't know yet ---
+    # We can't plan their future levels, but the builder/lab is busy until they end.
+    known = {int(m.data_id) for m in metadata}
+    pool_of = {"buildings": ResourceType.BUILDER, "heroes": ResourceType.BUILDER,
+               "traps": ResourceType.BUILDER, "units": ResourceType.LAB,
+               "spells": ResourceType.LAB, "siege_machines": ResourceType.LAB,
+               "pets": ResourceType.PET}
+    for cat, pool in pool_of.items():
+        for data_id, insts in state[cat].items():
+            if data_id in known:
+                continue
+            for idx, inst in enumerate(insts):
+                if inst["remaining"] > 0:
+                    all_tasks.append(Task(id=f"{data_id}_{inst['lvl'] + 1}_{idx}", duration=inst["remaining"],
+                                          deps=[], resource=pool, locked=True, source="game",
+                                          full_duration=inst["remaining"]))
 
     return all_tasks

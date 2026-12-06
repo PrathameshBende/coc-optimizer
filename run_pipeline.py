@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from collections import defaultdict
 from parsers import parse_all_metadata
-from task_generator import generate_tasks
+from task_generator import generate_tasks, detect_builder_count
 from exact_scheduler import solve_exact
 from models import ResourceType, Task
 from config import config
@@ -106,6 +106,11 @@ def run_pipeline(export_path: str, data_dir: str, output_path: str = None):
             pipeline_logger.logger.warning(
                 f"Village export is {export_age_days:.0f} days old — re-export for accurate levels/timers.")
 
+        detected = detect_builder_count(export_data)
+        if detected > MACHINE_COUNTS[ResourceType.BUILDER]:
+            pipeline_logger.logger.info(f"Village has {detected} builders (B.O.B's Hut counted)")
+            MACHINE_COUNTS[ResourceType.BUILDER] = detected
+
         # Task generation depends on the clock (in-game timers), so it isn't cached.
         all_tasks = generate_tasks(export_data, metadata, now=now)
 
@@ -168,7 +173,7 @@ def run_pipeline(export_path: str, data_dir: str, output_path: str = None):
                 full = task.full_duration or task.duration
                 rows.append({
                     "task_id": ts.task_id,
-                    "name": name_map.get(parts[0], "Unknown"),
+                    "name": name_map.get(parts[0], f"Unknown ({parts[0]})"),
                     "level": int(parts[1]),
                     "start_s": ts.start_time,          # seconds after generated_at
                     "end_s": ts.end_time,

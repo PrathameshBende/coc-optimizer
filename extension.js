@@ -15,7 +15,7 @@ const DEFAULT_CONFIG = {
     pipeline_script: 'run_pipeline.py',
     pipeline_cwd: '.',
     resource_order: [
-        'BUILDER 1', 'BUILDER 2', 'BUILDER 3', 'BUILDER 4', 'BUILDER 5',
+        'BUILDER 1', 'BUILDER 2', 'BUILDER 3', 'BUILDER 4', 'BUILDER 5', 'BUILDER 6',
         'LAB 1', 'PET 1',
     ],
 };
@@ -426,7 +426,15 @@ export default class CoCTracker extends Extension {
             return;
         }
         const resources = this._schedule.resources || {};
-        for (const res of this._resourceOrder) {
+        // Config order first, then anything else the schedule has (e.g. a 6th builder).
+        const rank = r => {
+            const [k, n] = r.split(' ');
+            return ({ BUILDER: 0, LAB: 1, PET: 2 }[k] ?? 3) * 1000 + (parseInt(n, 10) || 0);
+        };
+        const extra = [...Object.keys(resources), ...Object.keys(this._state.running)]
+            .filter(r => !this._resourceOrder.includes(r));
+        const order = [...new Set([...this._resourceOrder, ...extra])].sort((a, b) => rank(a) - rank(b));
+        for (const res of order) {
             if (!resources[res] && !this._state.running[res]) continue;
             const root = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, style_class: 'coc-card' });
             const top = new St.BoxLayout();

@@ -1,10 +1,12 @@
 # Generated output
 schedule.json
+schedule.json.tmp
 completed_tasks.json
 parsed_metadata.json
 
 # Runtime state
 state.json
+state.legacy.json
 overrides.json
 pos.json
 
@@ -16,6 +18,7 @@ __pycache__/
 
 # Game data (large, not part of the source repo)
 clash-of-clans-data/
+data/clashking/
 
 # Backups
 backups/
@@ -26,3 +29,4 @@ Thumbs.db
 *.swp
 *.swo
 *~
+village_export.*.json

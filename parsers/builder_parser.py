@@ -6,7 +6,7 @@ from parsers.utils import extract_duration, parse_count_by_th, load_json_clean
 
 BUILDER_DIRS = [
     "army-buildings", "defenses", "resource-buildings", 
-    "traps", "walls", "other", "town-hall", "heroes"
+    "traps", "walls", "other", "town-hall", "heroes", "guardians"
 ]
 
 def parse_builder_metadata(base_dir: Path) -> list[NormalizedTaskMetadata]:

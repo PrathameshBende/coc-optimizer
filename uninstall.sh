@@ -17,7 +17,7 @@ else
 fi
 
 # Clean up runtime state files if the repo is still accessible
-RUNTIME_FILES=("state.json" "overrides.json" "pos.json" "cache")
+RUNTIME_FILES=("state.json" "state.legacy.json" "overrides.json" "pos.json" "cache")
 if [ -n "$TARGET" ] && [ -d "$TARGET" ]; then
     for f in "${RUNTIME_FILES[@]}"; do
         if [ -e "$TARGET/$f" ]; then

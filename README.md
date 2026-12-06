@@ -119,13 +119,14 @@ If you are on **Wayland** (most modern distros), the Alt+F2 → r trick may not 
 python3 run_pipeline.py village_export.json
 ```
 
-This reads `village_export.json` (your village's current state) and the game data in `clash-of-clans-data/`, generates all possible upgrades, runs the CP-SAT solver, and writes the optimal schedule to `schedule.json`.
+This reads `village_export.json` (your village's current state) and the game data (see [Game data](#game-data)), generates all possible upgrades, runs the CP-SAT solver, and writes the optimal schedule to `schedule.json`.
 
 **Output example:**
 ```
 Loaded metadata for 121 items
 Generated 676 tasks
-Solver complete: 676 tasks scheduled, makespan: 549.0 days
+Pipeline completed successfully!
+  Finish: BUILDER 285.5d, LAB 544.0d, PET 328.0d
 ```
 
 After this completes, the widget will read `schedule.json` and display the schedule on your desktop.
@@ -134,58 +135,40 @@ After this completes, the widget will read `schedule.json` and display the sched
 
 ## How to use it daily
 
-### When you start an upgrade
+Each card is one builder / the lab / the pet house:
 
-1. Look at the widget — idle resources show a **"▶ Start"** button next to the next recommended task
-2. Click **"▶ Start"** — the widget records the start time and begins a live countdown
-3. The progress bar fills in real-time, updating every 5 seconds
+- **IDLE** (green) — free and the next task is ready. Shows how long it takes and the two tasks after it.
+- **WAITING** — free, but the planned next task needs something else to finish first (e.g. a Lab level); the card says what and for how long.
+- **BUSY** (amber) — an upgrade is running: progress bar, time left, and the clock time it finishes.
 
-### When an upgrade finishes
+Header: when builders / lab / pets will be fully maxed, when the schedule was last optimized, and a warning if your village export is old.
 
-1. The widget automatically detects completion (the task's elapsed time reaches its duration)
-2. It **patches your `village_export.json`** — increments the upgraded building's level
-3. It **re-runs the pipeline** to generate an updated schedule
-4. The builder is now shown as idle with the next task ready to start
+### Buttons
 
-### Manual control
+- **▶ Start** — start the recommended task now.
+- **… Other** — pick a different task for this builder. Only tasks of the right kind (builder / lab / pet) whose prerequisites are done are listed, best-first. `Esc` closes it.
+- **✓ Done** — it finished early (gems, potions, helper).
+- **✏ Edit** — set the time left (d / h / m) if you started it in-game earlier.
+- **✕ Cancel** — stop tracking it.
+- **⟳** re-optimize now, **▾/▸** compact mode. Drag the title to move the widget.
 
-- **"✓ Complete Now"** — mark a running task as finished immediately (useful if you forgot to track start time)
-- **"✕ Cancel"** — cancel a running task and return to idle
-- **"✏ Edit Time"** — adjust remaining time on a running task (e.g. if you started it hours ago but forgot to log it)
-- **"… Other" / "… Other"** — assign any available task from any resource to a free builder (overrides the schedule)
-
-### Recalculate manually
-
-Click **"⟳ Recalc"** in the widget header to re-run the pipeline and generate a fresh schedule.
-
----
+When a timer runs out the widget patches `village_export.json`, notifies you and re-optimizes. Starting, cancelling or editing re-optimizes a few seconds later (several quick clicks are combined into one run). Upgrades that were already running in-game when you exported are picked up automatically.
 
 ## How the widget works
 
-The extension (`extension.js`) is a GNOME Shell widget that:
+1. Reads `schedule.json` (every time in it is an offset from its `generated_at`).
+2. Keeps running upgrades in `state.json` — one entry per builder with the task, its full duration and its start time — so a timer never depends on the task still being in (or on the same builder in) the current schedule.
+3. Ticks every second: updates countdowns and completes finished upgrades immediately, even while the optimizer is running (a follow-up run is queued so nothing is lost).
+4. Runs the pipeline with `COC_STATE_FILE` set, so the optimizer keeps running upgrades on the builder they're really on and plans everything else around them.
 
-1. **Reads `schedule.json`** — the output of the Python pipeline
-2. **Groups tasks by resource** — BUILDER 1–5, LAB 1, PET 1
-3. **Tracks state per resource** — idle (no task started), active (task in progress), done (task elapsed)
-4. **Shows a progress bar** for active tasks with remaining time
-5. **Polls every 5 seconds** via `GLib.timeout_add_seconds`
-6. **Auto-completes tasks** when their timer expires, then re-runs the pipeline
-
-**State persistence** — The extension stores:
-- `state.json` — task start timestamps per resource
-- `overrides.json` — manually assigned tasks
-- `pos.json` — widget position on screen
-
-These files live in the extension's own directory (your repo root). They are cleaned up by `uninstall.sh`.
-
----
+Runtime files in the repo root: `state.json`, `pos.json` (position + compact mode). An old-format `state.json` is moved to `state.legacy.json` on first start; `overrides.json` is no longer used.
 
 ## How the pipeline works
 
 ### Step-by-step
 
 ```
-village_export.json      clash-of-clans-data/data/home/
+village_export.json      data/clashking/ (auto-updated)
         |                           |
         v                           v
   [generate_tasks()] ←── [parse_all_metadata()]
@@ -200,14 +183,16 @@ village_export.json      clash-of-clans-data/data/home/
   schedule.json (optimal order + timing)
 ```
 
-1. **Metadata parsing** (`parsers/`) — Scans game data JSON files in `clash-of-clans-data/data/home/` to extract every upgradable item's name, data ID, levels, durations, and prerequisites (town hall level, lab level, etc.)
+1. **Metadata parsing** (`parsers/`) — Reads the game data (ClashKingAssets, or the local `clash-of-clans-data/` fallback) to extract every upgradable item's name, data ID, levels, durations, and prerequisites (town hall level, lab level, etc.)
 2. **Task graph generation** (`task_generator.py`) — Given your village's current levels, generates all upgrade tasks that are not yet complete. Each building/troop/pet can have multiple sequential levels, and each level has dependencies on infrastructure levels
 3. **CP-SAT optimization** (`exact_scheduler.py`) — Assigns tasks to machines (builders/lab/pet house) with:
    - **Machine capacity**: 5 builders, 1 lab, 1 pet house
    - **Precedence constraints**: level N must finish before level N+1 starts
    - **Infrastructure constraints**: e.g. Lab L10 required before researching L8 troops
    - **No overlap**: a machine can only work on one task at a time
-   - **Objective**: minimize makespan (total days to complete everything)
+   - **Objective** (lexicographic, three phases): (1) total time until everything is maxed, (2) each of builders / lab / pets finishes as early as possible (the overall time is usually set by the lab alone), (3) upgrades finish as early as possible on average
+   - Builders are modelled as one pool of 5 (cumulative constraint); builder numbers are assigned afterwards, keeping running upgrades on their builder
+   - In-game timers from the export are measured from the export's `timestamp`; ones that have run out count as finished
 4. **Output** (`schedule.json`) — Structured JSON with tasks grouped by machine, sorted by start time, with friendly names and durations
 
 ### Resource types
@@ -265,7 +250,19 @@ village_export.json      clash-of-clans-data/data/home/
 |------|---------|
 | `village_export.json` | Your village's current state (you provide this) |
 | `schedule.json` | Generated optimal schedule (pipeline output) |
-| `clash-of-clans-data/` | Game data files (required, contains upgrade costs/requirements) |
+| `data/clashking/` | Game data downloaded from ClashKingAssets (auto-refreshed, not committed) |
+| `clash-of-clans-data/` | Optional fallback game data (chiefpansancolt/clash-of-clans-data) |
+| `update_data.py` | Downloads/refreshes the ClashKingAssets game data |
+
+---
+
+## Game data
+
+Upgrade times, requirements and building counts come from **[ClashKingAssets](https://github.com/ClashKingInc/ClashKingAssets)**, which extracts them straight from Supercell's game files and is updated with each game update (TH19 landed the day before release). Its ids are the same ids used in the in-game village export, so nothing is matched by name.
+
+- Downloaded to `data/clashking/` on first run, refreshed automatically when older than 3 days; `schedule.json` records which data commit was used (`data_source`).
+- Super troops and seasonal troops are skipped (not researchable); walls are skipped (bought, not timed); supercharges are not scheduled yet.
+- The previous source, [chiefpansancolt/clash-of-clans-data](https://github.com/chiefpansancolt/clash-of-clans-data), is hand-maintained and lags game updates. It is still supported as a fallback (`COC_DATA_SOURCE=local`).
 
 ---
 
@@ -293,11 +290,14 @@ The Python pipeline reads configuration from `pipeline-config.json` if it exists
 | `machine.builder_count` | `COC_BUILDER_COUNT` | 5 | Number of builders |
 | `machine.lab_count` | `COC_LAB_COUNT` | 1 | Number of laboratories |
 | `machine.pet_count` | `COC_PET_COUNT` | 1 | Number of pet houses |
-| `paths.data_dir` | `COC_DATA_DIR` | `clash-of-clans-data/data/home` | Game data files location |
+| `paths.data_source` | `COC_DATA_SOURCE` | `clashking` | `clashking` (auto-updated) or `local` (use `data_dir`) |
+| `paths.data_max_age_days` | — | 3 | Refresh ClashKingAssets data when older than this |
+| `paths.data_dir` | `COC_DATA_DIR` | `clash-of-clans-data/data/home` | Fallback / `local` game data location |
 | `paths.schedule_file` | `COC_SCHEDULE_FILE` | `schedule.json` | Output path for schedule |
 | `paths.village_export_file` | `COC_VILLAGE_FILE` | `village_export.json` | Input village export |
-| `solver.time_limit_seconds` | `COC_SOLVER_TIME_LIMIT` | 180 | Max seconds the solver runs |
+| `solver.time_limit_seconds` | `COC_SOLVER_TIME_LIMIT` | 60 | Max seconds the solver runs |
 | `solver.target_gap_percentage` | `COC_SOLVER_GAP` | 0.5 | Stop early when gap is below this % |
+| `paths.state_file` | `COC_STATE_FILE` | `state.json` | Widget's running upgrades (read by the optimizer) |
 | `environment` | `COC_OPTIMIZER_ENV` | `development` | `development`, `production`, or `testing` |
 | `logging.level` | — | `INFO` | Log level |
 | `logging.file` | — | (none) | Log file path |
@@ -327,13 +327,12 @@ Run `bash install.sh` from inside the repo directory, then reload GNOME Shell.
 
 Make sure you have a `village_export.json` file in the repo root. You can get one from the Clash of Clans API or use the sample one included.
 
-### "Error: Data directory not found"
+### "Could not download game data"
 
-The `clash-of-clans-data/` directory must be present. If you cloned without `--recurse-submodules`, it might be empty. Run:
+The pipeline downloads game data from ClashKingAssets on first run and refreshes it every few days. Offline, it keeps using the last downloaded copy; with no copy at all it falls back to `clash-of-clans-data/` if present. To refresh by hand:
 ```bash
-git submodule update --init --recursive
+python3 update_data.py --force
 ```
-Or download the game data files from the Clash of Clans developer portal.
 
 ### "No tasks generated"
 

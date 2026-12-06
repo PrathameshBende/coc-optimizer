@@ -24,15 +24,19 @@ class MachineConfig:
 @dataclass
 class PathConfig:
     data_dir: str = ""
+    data_source: str = "clashking"          # "clashking" (auto-updated) or "local" (data_dir)
+    clashking_dir: str = "data/clashking"
+    data_max_age_days: float = 3
     schedule_file: str = "schedule.json"
     village_export_file: str = "village_export.json"
     completed_tasks_file: str = "completed_tasks.json"
+    state_file: str = "state.json"
     metadata_cache_file: str = "parsed_metadata.json"
     backup_dir: str = "backups"
 
 @dataclass
 class SolverConfig:
-    time_limit_seconds: int = 180
+    time_limit_seconds: int = 60
     target_gap_percentage: float = 0.5
     enable_progress_callback: bool = True
 
@@ -97,12 +101,16 @@ class ConfigManager:
             overrides.setdefault("machine", {})["pet_count"] = int(pet_count)
         
         # Paths
+        if data_source := os.getenv("COC_DATA_SOURCE"):
+            overrides.setdefault("paths", {})["data_source"] = data_source
         if data_dir := os.getenv("COC_DATA_DIR"):
             overrides.setdefault("paths", {})["data_dir"] = data_dir
         if schedule_file := os.getenv("COC_SCHEDULE_FILE"):
             overrides.setdefault("paths", {})["schedule_file"] = schedule_file
         if village_file := os.getenv("COC_VILLAGE_FILE"):
             overrides.setdefault("paths", {})["village_export_file"] = village_file
+        if state_file := os.getenv("COC_STATE_FILE"):
+            overrides.setdefault("paths", {})["state_file"] = state_file
         
         # Solver
         if time_limit := os.getenv("COC_SOLVER_TIME_LIMIT"):
@@ -141,15 +149,19 @@ class ConfigManager:
         # Path config
         path_data = data.get("paths", {})
         config.paths.data_dir = path_data.get("data_dir", str(Path(__file__).parent / "clash-of-clans-data/data/home"))
+        config.paths.data_source = path_data.get("data_source", "clashking")
+        config.paths.clashking_dir = path_data.get("clashking_dir", str(Path(__file__).parent / "data" / "clashking"))
+        config.paths.data_max_age_days = float(path_data.get("data_max_age_days", 3))
         config.paths.schedule_file = path_data.get("schedule_file", str(Path(__file__).parent / "schedule.json"))
         config.paths.village_export_file = path_data.get("village_export_file", str(Path(__file__).parent / "village_export.json"))
         config.paths.completed_tasks_file = path_data.get("completed_tasks_file", str(Path(__file__).parent / "completed_tasks.json"))
+        config.paths.state_file = path_data.get("state_file", str(Path(__file__).parent / "state.json"))
         config.paths.metadata_cache_file = path_data.get("metadata_cache_file", str(Path(__file__).parent / "parsed_metadata.json"))
         config.paths.backup_dir = path_data.get("backup_dir", str(Path(__file__).parent / "backups"))
         
         # Solver config
         solver_data = data.get("solver", {})
-        config.solver.time_limit_seconds = solver_data.get("time_limit_seconds", 180)
+        config.solver.time_limit_seconds = solver_data.get("time_limit_seconds", 60)
         config.solver.target_gap_percentage = solver_data.get("target_gap_percentage", 0.5)
         config.solver.enable_progress_callback = solver_data.get("enable_progress_callback", True)
         
@@ -195,6 +207,7 @@ class ConfigManager:
                 "schedule_file": self.config.paths.schedule_file,
                 "village_export_file": self.config.paths.village_export_file,
                 "completed_tasks_file": self.config.paths.completed_tasks_file,
+                "state_file": self.config.paths.state_file,
                 "metadata_cache_file": self.config.paths.metadata_cache_file,
                 "backup_dir": self.config.paths.backup_dir
             },

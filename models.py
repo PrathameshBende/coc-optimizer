@@ -11,17 +11,21 @@ class ResourceType(Enum):
 @dataclass
 class Task:
     id: str
-    duration: int
+    duration: int                      # seconds still needed (remaining, for locked tasks)
     deps: list[str]
     resource: ResourceType
-    release_time: int = 0
+    release_time: int = 0              # earliest start, seconds from "now"
+    locked: bool = False               # already in progress: must start at t=0
+    machine: Optional[int] = None      # 1-based machine index a locked task is pinned to
+    source: Optional[str] = None       # "widget" | "game" for locked tasks
+    full_duration: Optional[int] = None  # full level duration in seconds (for progress display)
 
 @dataclass
 class TaskSchedule:
     task_id: str
     machine_id: int
-    start_time: int
-    end_time: int
+    start_time: int   # seconds from "now"
+    end_time: int     # seconds from "now"
 
 @dataclass
 class NormalizedLevel:
@@ -34,8 +38,9 @@ class NormalizedLevel:
     spell_factory_required: Optional[int] = None
     dark_spell_factory_required: Optional[int] = None
     workshop_required: Optional[int] = None
-    barracks_required: Optional[int] = None         # NEW
-    dark_barracks_required: Optional[int] = None    # NEW
+    barracks_required: Optional[int] = None
+    dark_barracks_required: Optional[int] = None
+    squad_barracks_required: Optional[int] = None
     supercharge: bool = False
 
 @dataclass

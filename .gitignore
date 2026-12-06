@@ -1,10 +1,12 @@
 # Generated output
 schedule.json
+schedule.json.tmp
 completed_tasks.json
 parsed_metadata.json
 
 # Runtime state
 state.json
+state.legacy.json
 overrides.json
 pos.json
 

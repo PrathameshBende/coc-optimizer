@@ -1,100 +1,125 @@
-/* CoC Tracker Widget — monochrome */
+/* CoC Tracker Widget */
 
 .coc-widget {
-  background-color: rgba(10, 10, 10, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 10px;
-  padding: 8px;
+  background-color: rgba(14, 14, 16, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 12px;
+  padding: 10px;
 }
 
-.coc-header { spacing: 6px; }
+.coc-header { spacing: 4px; margin-bottom: 2px; }
 
 .coc-title {
   color: #ffffff;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: bold;
 }
 
-.coc-header-btn {
-  background-color: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 5px;
-  color: #cccccc;
-  font-size: 10px;
-  padding: 2px 7px;
+.coc-icon-btn {
+  color: #bbbbbb;
+  font-size: 13px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.06);
 }
-.coc-header-btn:hover { background-color: rgba(255,255,255,0.15); }
+.coc-icon-btn:hover { background-color: rgba(255, 255, 255, 0.14); color: #ffffff; }
 
-.coc-running-label { color: #888888; font-size: 10px; }
+.coc-summary { color: #d8d8d8; font-size: 10.5px; margin-top: 2px; }
+.coc-status { color: #7d7d7d; font-size: 10px; margin-bottom: 2px; }
+.coc-status-error { color: #ff7a6b; }
+
+/* cards */
 
 .coc-card {
   background-color: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 6px;
-  padding: 6px 8px;
-  margin-top: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-left-width: 3px;
+  border-left-color: rgba(255, 255, 255, 0.12);
+  border-radius: 7px;
+  padding: 6px 9px 7px 8px;
+  margin-top: 5px;
+  spacing: 2px;
 }
+.coc-card-active { border-left-color: #e8b04a; }
+.coc-card-ready  { border-left-color: #5fc27e; background-color: rgba(95, 194, 126, 0.07); }
+.coc-card-idle   { border-left-color: rgba(255, 255, 255, 0.12); }
 
-.coc-resource-label { color: #666666; font-size: 10px; }
-.coc-task-name      { color: #eeeeee; font-size: 11px; font-weight: bold; }
-.coc-time-label     { color: #aaaaaa; font-size: 11px; }
-.coc-idle-label     { color: #888888; font-size: 10px; }
-.coc-done-label     { color: #aaaaaa; font-size: 10px; }
+.coc-resource-label { color: #7a7a7a; font-size: 9.5px; font-weight: bold; letter-spacing: 1px; }
+
+.coc-pill {
+  font-size: 8.5px;
+  font-weight: bold;
+  color: #9a9a9a;
+  background-color: rgba(255, 255, 255, 0.07);
+  border-radius: 8px;
+  padding: 1px 6px;
+}
+.coc-pill-ready  { color: #0f2416; background-color: #5fc27e; }
+.coc-pill-active { color: #2a1e05; background-color: #e8b04a; }
+
+.coc-task-name  { color: #f0f0f0; font-size: 11.5px; font-weight: bold; }
+.coc-time-label { color: #c9c9c9; font-size: 10.5px; }
+.coc-muted      { color: #8c8c8c; font-size: 10px; }
+.coc-then       { color: #6c6c6c; font-size: 9.5px; margin-top: 2px; }
 
 .coc-progress-bar-bg {
-  background-color: rgba(255,255,255,0.1);
+  background-color: rgba(255, 255, 255, 0.09);
   border-radius: 2px;
-  height: 4px;
+  margin: 4px 0 2px 0;
 }
 .coc-progress-bar-fill {
-  background-color: rgba(255,255,255,0.5);
+  background-color: #e8b04a;
   border-radius: 2px;
-  height: 4px;
 }
 
-.coc-btn-start {
-  background-color: rgba(255,255,255,0.08);
-  border: 1px solid rgba(255,255,255,0.2);
-  border-radius: 4px;
-  color: #dddddd;
+/* buttons */
+
+.coc-btn-row { spacing: 5px; margin-top: 4px; }
+
+.coc-btn,
+.coc-btn-primary {
+  border-radius: 5px;
   font-size: 10px;
-  padding: 2px 7px;
+  padding: 2px 8px;
 }
-.coc-btn-start:hover { background-color: rgba(255,255,255,0.16); }
-
-.coc-btn-complete {
+.coc-btn {
+  color: #9a9a9a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   background-color: transparent;
-  border: 1px solid rgba(255,255,255,0.12);
-  border-radius: 4px;
-  color: #888888;
-  font-size: 10px;
-  padding: 2px 7px;
 }
-.coc-btn-complete:hover { color: #cccccc; border-color: rgba(255,255,255,0.25); }
+.coc-btn:hover { color: #e6e6e6; border-color: rgba(255, 255, 255, 0.28); }
+.coc-btn-primary {
+  color: #f2f2f2;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background-color: rgba(255, 255, 255, 0.10);
+}
+.coc-btn-primary:hover { background-color: rgba(255, 255, 255, 0.20); }
 
-.coc-dropdown-bg {
-  background-color: rgba(15, 15, 15, 0.97);
-  border: 1px solid rgba(255,255,255,0.15);
-  border-radius: 7px;
-  padding: 4px;
-}
-.coc-dropdown-search {
-  background-color: rgba(255,255,255,0.06);
-  border: 1px solid rgba(255,255,255,0.15);
+.coc-edit-panel { spacing: 4px; margin-top: 5px; }
+
+.coc-entry {
+  background-color: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 5px;
   color: #eeeeee;
-  font-size: 11px;
-  padding: 4px 7px;
-  margin-bottom: 4px;
+  font-size: 10.5px;
+  padding: 3px 6px;
 }
+.coc-entry:focus { border-color: rgba(232, 176, 74, 0.7); }
 
+/* "Other" picker */
+
+.coc-dropdown-bg {
+  background-color: rgba(18, 18, 20, 0.98);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9px;
+  padding: 6px;
+  spacing: 4px;
+}
 .coc-dropdown-item {
-  color: #cccccc;
-  font-size: 11px;
-  padding: 4px 8px;
-  border-radius: 4px;
+  color: #d0d0d0;
+  font-size: 10.5px;
+  padding: 4px 7px;
+  border-radius: 5px;
 }
-.coc-dropdown-item:hover {
-  background-color: rgba(255,255,255,0.1);
-  color: #ffffff;
-}
+.coc-dropdown-item:hover { background-color: rgba(255, 255, 255, 0.09); color: #ffffff; }

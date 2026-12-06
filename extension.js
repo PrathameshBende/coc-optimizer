@@ -2,45 +2,28 @@ import St from 'gi://St';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Clutter from 'gi://Clutter';
-import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
-// ── config loader ──────────────────────────────────────────────────────────
-// Reads config.json from the extension directory.
-// Falls back to defaults if the file does not exist or is malformed.
+// ── config ───────────────────────────────────────────────────────────────────
 
 const DEFAULT_CONFIG = {
     schedule_file: 'schedule.json',
     village_file: 'village_export.json',
+    state_file: 'state.json',
     python_path: '/usr/bin/python3',
     pipeline_script: 'run_pipeline.py',
     pipeline_cwd: '.',
     resource_order: [
-        'BUILDER 1','BUILDER 2','BUILDER 3','BUILDER 4','BUILDER 5',
-        'LAB 1','PET 1'
-    ]
+        'BUILDER 1', 'BUILDER 2', 'BUILDER 3', 'BUILDER 4', 'BUILDER 5',
+        'LAB 1', 'PET 1',
+    ],
 };
 
-function _loadConfig(configDir) {
-    const configPath = GLib.build_filenamev([configDir, 'config.json']);
-    try {
-        const [ok, contents] = GLib.file_get_contents(configPath);
-        if (!ok) return DEFAULT_CONFIG;
-        const parsed = JSON.parse(new TextDecoder().decode(contents));
-        return Object.assign({}, DEFAULT_CONFIG, parsed);
-    } catch {
-        return DEFAULT_CONFIG;
-    }
-}
-
-// These will be set when the extension enables — they depend on the
-// extension's own installation directory so they cannot be module-level.
-var SCHEDULE_PATH;
-var VILLAGE_PATH;
-var PIPELINE_CMD;
-var PIPELINE_CWD;
-var RESOURCE_ORDER;
+const WIDGET_W = 300;
+const BAR_W = 266;
+const TICK_SECONDS = 1;
+const START_RECALC_DELAY = 8;   // coalesce several quick "Start" clicks into one optimizer run
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -49,97 +32,74 @@ function readJSON(path) {
         const [ok, contents] = GLib.file_get_contents(path);
         if (!ok) return null;
         return JSON.parse(new TextDecoder().decode(contents));
-    } catch { return null; }
+    } catch {
+        return null;
+    }
 }
 
 function writeJSON(path, obj) {
-    const data = JSON.stringify(obj, null, 2);
-    GLib.file_set_contents(path, data);
+    try {
+        GLib.file_set_contents(path, JSON.stringify(obj, null, 2));
+    } catch (e) {
+        console.error(`[coc-tracker] could not write ${path}: ${e}`);
+    }
 }
 
+function nowSec() { return Math.floor(Date.now() / 1000); }
+
 function fmtDuration(seconds) {
-    if (seconds <= 0) return 'Done';
+    seconds = Math.max(0, Math.floor(seconds));
     const d = Math.floor(seconds / 86400);
     const h = Math.floor((seconds % 86400) / 3600);
     const m = Math.floor((seconds % 3600) / 60);
     const s = seconds % 60;
-    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (d > 0) return `${d}d ${h}h`;
     if (h > 0) return `${h}h ${m}m`;
     if (m > 0) return `${m}m ${s}s`;
     return `${s}s`;
 }
 
-function nowSec() { return Math.floor(Date.now() / 1000); }
-
-// ── state file (persists start timestamps) ───────────────────────────────────
-// Format: { "BUILDER 1:::task_id": unixTimestamp }
-
-function stateFilePath(extDir) {
-    return GLib.build_filenamev([extDir, 'state.json']);
+function fmtClock(ts) {
+    const dt = GLib.DateTime.new_from_unix_local(ts);
+    const days = (ts - nowSec()) / 86400;
+    if (days < 0.75 && dt.get_day_of_year() === GLib.DateTime.new_now_local().get_day_of_year())
+        return dt.format('%H:%M');
+    if (days < 6) return dt.format('%a %H:%M');
+    return dt.format('%b %-d');
 }
 
-function loadState(extDir) {
-    return readJSON(stateFilePath(extDir)) || {};
+function fmtAgo(ts) {
+    const s = nowSec() - ts;
+    if (s < 60) return 'just now';
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
 }
 
-function saveState(extDir, state) {
-    writeJSON(stateFilePath(extDir), state);
+function prettyResource(res) {
+    const [kind, n] = res.split(' ');
+    const name = { BUILDER: 'Builder', LAB: 'Laboratory', PET: 'Pet House' }[kind] || kind;
+    return kind === 'BUILDER' ? `${name} ${n}` : name;
 }
 
-function stateKey(resource, taskId) { return `${resource}:::${taskId}`; }
-
-// ── manual resource overrides (foreign tasks manually assigned via "Other") ──
-// Stored as { resourceName: [taskObj, ...] }. Merged onto the front of that
-// resource's native task list every time cards are built, since the native
-// list is always freshly re-read from schedule.json on every rebuild.
-
-function overridesFilePath(extDir) {
-    return GLib.build_filenamev([extDir, 'overrides.json']);
-}
-
-function loadOverrides(extDir) {
-    return readJSON(overridesFilePath(extDir)) || {};
-}
-
-function saveOverrides(extDir, overrides) {
-    writeJSON(overridesFilePath(extDir), overrides);
-}
-
-function posFilePath(extDir) {
-    return GLib.build_filenamev([extDir, 'pos.json']);
-}
-
-function loadPos(extDir) {
-    const p = readJSON(posFilePath(extDir));
-    return (p && typeof p.x === 'number') ? p : { x: 20, y: 60 };
-}
-
-function savePos(extDir, x, y) {
-    writeJSON(posFilePath(extDir), { x, y });
-}
-
-
+function poolOf(res) { return res.split(' ')[0]; }
 
 // ── village_export level patching ────────────────────────────────────────────
 
 const VILLAGE_ARRAYS = [
-    'buildings','buildings2','heroes','heroes2',
-    'units','units2','siege_machines','spells',
-    'pets','equipment','helpers'
+    'buildings', 'heroes', 'units', 'siege_machines', 'spells', 'pets', 'traps',
 ];
 
 function dataIdToArrayName(dataId) {
-    const prefix = Math.floor(dataId / 1000000);
-    switch (prefix) {
-        case 1:  return 'buildings';
-        case 4:  return 'units';
-        case 12: return 'traps';
-        case 26: return 'spells';
-        case 28: return 'heroes';
-        case 73: return 'pets';
-        case 90: return 'equipment';
-        case 93: return 'helpers';
-        default: return null;
+    switch (Math.floor(dataId / 1000000)) {
+    case 1:  return 'buildings';
+    case 4:  return 'units';
+    case 12: return 'traps';
+    case 26: return 'spells';
+    case 28: return 'heroes';
+    case 73: return 'pets';
+    case 107: return 'buildings';
+    default: return null;
     }
 }
 
@@ -148,61 +108,37 @@ function patchVillageLevel(villagePath, dataId, targetLevel) {
     if (!village) return false;
     let patched = false;
     let foundAnyMatch = false;
+
     for (const arr of VILLAGE_ARRAYS) {
         if (!village[arr]) continue;
         const matches = village[arr].filter(e => e.data === dataId);
         if (!matches.length) continue;
         foundAnyMatch = true;
 
-        // The instance being upgraded is one currently sitting at targetLevel - 1.
-        const fromLevel = targetLevel - 1;
-        let fromEntry = matches.find(e => e.lvl === fromLevel);
+        // Prefer the instance sitting at targetLevel-1 (the timer-carrying one first),
+        // else the highest instance below targetLevel.
+        const below = matches.filter(e => (e.lvl ?? 0) < targetLevel);
+        if (!below.length) continue;
+        const exact = below.filter(e => (e.lvl ?? 0) === targetLevel - 1);
+        const fromEntry = exact.find(e => e.timer) || exact[0] ||
+            below.reduce((a, b) => ((a.lvl ?? 0) >= (b.lvl ?? 0) ? a : b));
 
-        if (!fromEntry) {
-            // No exact match at targetLevel-1 — this happens for pets/heroes
-            // whose first schedulable task jumps from "unowned" (often lvl 0,
-            // or simply absent from the export) straight to a level higher
-            // than 1. Fall back to the entry with the highest level below
-            // targetLevel, so we still correctly split/move it rather than
-            // blindly incrementing whatever we find.
-            const below = matches.filter(e => e.lvl < targetLevel);
-            if (below.length) {
-                fromEntry = below.reduce((a, b) => (a.lvl >= b.lvl ? a : b));
-            }
-        }
-
-        if (!fromEntry) {
-            // Still nothing usable (e.g. matches exist but all at/above
-            // targetLevel already) — nothing sensible to do here, skip this
-            // array rather than corrupting data.
-            continue;
-        }
-
-        // Decrement (or remove) the source-level group.
         const fromCnt = fromEntry.cnt ?? 1;
         if (fromCnt > 1) {
             fromEntry.cnt = fromCnt - 1;
+            delete fromEntry.timer;
         } else {
-            const idx = village[arr].indexOf(fromEntry);
-            village[arr].splice(idx, 1);
+            village[arr].splice(village[arr].indexOf(fromEntry), 1);
         }
-
-        // Increment (or create) the target-level group.
-        const toEntry = village[arr].find(e => e.data === dataId && e.lvl === targetLevel);
-        if (toEntry) {
-            toEntry.cnt = (toEntry.cnt ?? 1) + 1;
-        } else {
-            village[arr].push({ data: dataId, lvl: targetLevel, cnt: 1 });
-        }
-
+        const toEntry = village[arr].find(e => e.data === dataId && e.lvl === targetLevel && !e.timer);
+        if (toEntry) toEntry.cnt = (toEntry.cnt ?? 1) + 1;
+        else village[arr].push({ data: dataId, lvl: targetLevel, cnt: 1 });
         patched = true;
         break;
     }
 
     if (!patched && !foundAnyMatch) {
-        // Nothing exists for this dataId anywhere — likely a pet/hero being
-        // unlocked/owned for the first time. Create it directly at the
-        // target level in the correct array based on its ID prefix.
+        // First time owning this (new building / pet / hero).
         const arrName = dataIdToArrayName(dataId);
         if (arrName) {
             if (!village[arrName]) village[arrName] = [];
@@ -210,665 +146,662 @@ function patchVillageLevel(villagePath, dataId, targetLevel) {
             patched = true;
         }
     }
-
     if (patched) writeJSON(villagePath, village);
     return patched;
 }
 
-// ── pipeline runner ──────────────────────────────────────────────────────────
-
-function runPipeline(callback) {
-    try {
-        const launcher = new Gio.SubprocessLauncher({
-            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE
-        });
-        launcher.set_cwd(PIPELINE_CWD);
-        const proc = launcher.spawnv(PIPELINE_CMD);
-        proc.communicate_utf8_async(null, null, (_proc, res) => {
-            let output = '';
-            try {
-                const [, stdout] = _proc.communicate_utf8_finish(res);
-                output = stdout || '';
-            } catch (e) {
-                log(`[coc-tracker] pipeline communicate error: ${e}`);
-            }
-            if (!_proc.get_successful()) {
-                log(`[coc-tracker] pipeline exited with failure. Output:\n${output}`);
-            } else {
-                log(`[coc-tracker] pipeline finished OK. Output:\n${output}`);
-            }
-            if (callback) callback();
-        });
-    } catch(e) {
-        log(`[coc-tracker] pipeline spawn error: ${e}`);
-        if (callback) callback();
-    }
-}
-
-// ── main extension ────────────────────────────────────────────────────────────
+// ── extension ────────────────────────────────────────────────────────────────
 
 export default class CoCTracker extends Extension {
     enable() {
         this._extDir = this.path;
-        this._state  = loadState(this._extDir);
-        this._overrides = loadOverrides(this._extDir);
-        this._schedule = null;
-        this._timerSrc = null;
-        this._dropdownOpen = null; // { resource, actor }
-        this._pipelineRunning = false;
-        this._pos = loadPos(this._extDir);
+        const cfg = Object.assign({}, DEFAULT_CONFIG, readJSON(GLib.build_filenamev([this._extDir, 'config.json'])) || {});
+        const resolve = p => (p.startsWith('/') ? p : GLib.build_filenamev([this._extDir, p]));
+        this._paths = {
+            schedule: resolve(cfg.schedule_file),
+            village: resolve(cfg.village_file),
+            state: resolve(cfg.state_file),
+            legacyState: resolve('state.legacy.json'),
+            pos: resolve('pos.json'),
+        };
+        this._pipelineCmd = [cfg.python_path, resolve(cfg.pipeline_script), this._paths.village];
+        this._pipelineCwd = resolve(cfg.pipeline_cwd);
+        this._resourceOrder = cfg.resource_order;
 
-        // Load configuration and resolve paths
-        const cfg = _loadConfig(this._extDir);
-        const resolve = (p) => p.startsWith('/') ? p : GLib.build_filenamev([this._extDir, p]);
-        SCHEDULE_PATH = resolve(cfg.schedule_file);
-        VILLAGE_PATH  = resolve(cfg.village_file);
-        PIPELINE_CMD  = [cfg.python_path, resolve(cfg.pipeline_script), VILLAGE_PATH];
-        PIPELINE_CWD  = resolve(cfg.pipeline_cwd);
-        RESOURCE_ORDER = cfg.resource_order;
+        this._state = this._loadState();
+        this._schedule = null;
+        this._completed = {};            // task_id -> finished-at, until a newer schedule arrives
+        this._pipelineBusy = false;
+        this._pipelineRerun = false;
+        this._pipelineTimer = null;
+        this._pipelineError = null;
+        this._dropdown = null;
+        this._cards = {};
+        const pos = readJSON(this._paths.pos) || {};
+        this._pos = { x: typeof pos.x === 'number' ? pos.x : 20, y: typeof pos.y === 'number' ? pos.y : 60 };
+        this._collapsed = !!pos.collapsed;
 
         this._buildWidget();
         this._loadSchedule();
-        this._startTick();
+        this._tick();
+        this._timerSrc = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, TICK_SECONDS, () => {
+            this._tick();
+            return GLib.SOURCE_CONTINUE;
+        });
     }
 
     disable() {
-        if (this._timerSrc) { GLib.source_remove(this._timerSrc); this._timerSrc = null; }
-        if (this._widget) { this._widget.destroy(); this._widget = null; }
+        if (this._timerSrc) GLib.source_remove(this._timerSrc);
+        if (this._pipelineTimer) GLib.source_remove(this._pipelineTimer);
+        this._timerSrc = this._pipelineTimer = null;
+        this._endDrag();
         this._closeDropdown();
+        this._widget?.destroy();
+        this._widget = null;
+        this._cards = {};
+    }
+
+    // ── persistence ──────────────────────────────────────────────────────────
+
+    // state.json v2: { version: 2, running: { "BUILDER 1": {task_id, name, level, duration_s, started_at} } }
+    // One entry per builder, with a snapshot of the task, so it no longer depends on
+    // the task still being in (or on the same builder in) the current schedule.
+    _loadState() {
+        const raw = readJSON(this._paths.state);
+        if (raw && raw.version === 2 && raw.running) return raw;
+        if (raw && Object.keys(raw).length) {
+            // Old format (resource:::task_id -> start) had duplicate/stale entries and no
+            // durations. Don't guess: keep a copy and start clean.
+            writeJSON(this._paths.legacyState, raw);
+            console.log('[coc-tracker] migrated old state.json -> state.legacy.json');
+        }
+        const fresh = { version: 2, running: {} };
+        writeJSON(this._paths.state, fresh);
+        return fresh;
+    }
+
+    _saveState() { writeJSON(this._paths.state, this._state); }
+
+    _savePos() {
+        writeJSON(this._paths.pos, { x: this._pos.x, y: this._pos.y, collapsed: this._collapsed });
+    }
+
+    // ── schedule views ───────────────────────────────────────────────────────
+
+    _loadSchedule() {
+        const sch = readJSON(this._paths.schedule);
+        if (sch && !sch.generated_at) {
+            // pre-v2 schedule: offsets are meaningless; treat as generated now and ask for a fresh run.
+            sch.generated_at = nowSec();
+            sch._legacy = true;
+        }
+        this._schedule = sch;
+        if (sch) {
+            for (const [id, ts] of Object.entries(this._completed)) {
+                if (!sch._legacy && ts <= sch.generated_at) delete this._completed[id];
+            }
+            this._adoptGameTimers();
+        }
+        this._rebuildCards();
+        if (sch?._legacy) this._requestPipeline(0);
+    }
+
+    // Upgrades already running in-game (from the export's timers) become tracked timers.
+    _adoptGameTimers() {
+        const running = this._state.running;
+        const runningIds = this._runningIds();
+        let changed = false;
+        for (const [res, tasks] of Object.entries(this._schedule.resources || {})) {
+            if (running[res]) continue;
+            const t = tasks.find(x => x.locked && x.source === 'game');
+            if (!t || runningIds.has(t.task_id) || this._completed[t.task_id]) continue;
+            running[res] = {
+                task_id: t.task_id, name: t.name, level: t.level, duration_s: t.duration_s,
+                started_at: this._schedule.generated_at + t.end_s - t.duration_s,
+            };
+            runningIds.add(t.task_id);
+            changed = true;
+        }
+        if (changed) this._saveState();
+    }
+
+    _runningIds() {
+        return new Set(Object.values(this._state.running).map(r => r.task_id));
+    }
+
+    _scheduleIndex() {
+        const idx = new Map();
+        for (const [res, tasks] of Object.entries(this._schedule?.resources || {}))
+            for (const t of tasks) idx.set(t.task_id, { ...t, resource: res });
+        return idx;
+    }
+
+    // Tasks not finished yet: scheduled (minus ones completed since) plus running ones.
+    _pendingIds() {
+        const ids = new Set();
+        for (const tasks of Object.values(this._schedule?.resources || {}))
+            for (const t of tasks) if (!this._completed[t.task_id]) ids.add(t.task_id);
+        for (const id of this._runningIds()) ids.add(id);
+        return ids;
+    }
+
+    _queueFor(res, runningIds) {
+        return ((this._schedule?.resources || {})[res] || [])
+            .filter(t => !runningIds.has(t.task_id) && !this._completed[t.task_id]);
+    }
+
+    // What `task` is still waiting on: [{name, level, endsAt|null}]
+    _blockersOf(task, pending, index) {
+        const out = [];
+        for (const dep of task.deps || []) {
+            if (!pending.has(dep)) continue;
+            const run = Object.values(this._state.running).find(r => r.task_id === dep);
+            const s = index.get(dep);
+            out.push({
+                name: run?.name ?? s?.name ?? dep,
+                level: run?.level ?? s?.level ?? '?',
+                endsAt: run ? run.started_at + run.duration_s : null,
+            });
+        }
+        return out;
     }
 
     // ── widget skeleton ──────────────────────────────────────────────────────
 
     _buildWidget() {
-        // Root container — sits on the desktop layer
         this._widget = new St.BoxLayout({
-            vertical: true,
-            style_class: 'coc-widget',
-            reactive: true,
-            track_hover: true,
-            x: this._pos.x,
-            y: this._pos.y,
+            vertical: true, style_class: 'coc-widget', reactive: true,
+            x: this._pos.x, y: this._pos.y,
         });
-        this._widget.set_width(260);
-
-        // Put it below all windows but above wallpaper
+        this._widget.set_width(WIDGET_W);
         Main.layoutManager._backgroundGroup.add_child(this._widget);
 
-        // Drag via header
-        this._dragging = false;
-        this._dragOffsetX = 0;
-        this._dragOffsetY = 0;
-
-        // Header
-        const header = new St.BoxLayout({ style_class: 'coc-header', vertical: false });
-        const title = new St.Label({ text: '⚔ CoC Tracker', style_class: 'coc-title' });
+        const header = new St.BoxLayout({ style_class: 'coc-header' });
+        const title = new St.Label({ text: '⚔  CoC Tracker', style_class: 'coc-title', reactive: true, y_align: Clutter.ActorAlign.CENTER });
         header.add_child(title);
+        header.add_child(new St.Widget({ x_expand: true }));
 
-        // Spacer
-        const spacer = new St.Widget({ x_expand: true });
-        header.add_child(spacer);
-
-        // Recalculate button
-        this._recalcBtn = new St.Button({ label: '⟳ Recalc', style_class: 'coc-header-btn' });
-        this._recalcBtn.connect('clicked', () => this._onRecalc());
+        this._recalcBtn = new St.Button({ label: '⟳', style_class: 'coc-icon-btn' });
+        this._recalcBtn.connect('clicked', () => this._requestPipeline(0));
         header.add_child(this._recalcBtn);
 
-
-        // Drag handle is the title label ONLY — Recalc button keeps its own
-        // click handling, completely unaffected by drag press/release events.
-        title.reactive = true;
-        title.track_hover = true;
-        title.connect('button-press-event', (_actor, event) => {
-            if (event.get_button() !== 1) return Clutter.EVENT_PROPAGATE;
-            this._dragging = true;
-            const [ex, ey] = event.get_coords();
-            this._dragOffsetX = ex - this._widget.x;
-            this._dragOffsetY = ey - this._widget.y;
-            return Clutter.EVENT_STOP;
+        this._collapseBtn = new St.Button({ label: this._collapsed ? '▸' : '▾', style_class: 'coc-icon-btn' });
+        this._collapseBtn.connect('clicked', () => {
+            this._collapsed = !this._collapsed;
+            this._collapseBtn.set_label(this._collapsed ? '▸' : '▾');
+            this._savePos();
+            this._closeDropdown();
+            this._rebuildCards();
         });
-        title.connect('motion-event', (_actor, event) => {
-            if (!this._dragging) return Clutter.EVENT_PROPAGATE;
-            const [ex, ey] = event.get_coords();
-            this._widget.x = ex - this._dragOffsetX;
-            this._widget.y = ey - this._dragOffsetY;
-            return Clutter.EVENT_STOP;
-        });
-        title.connect('button-release-event', (_actor, event) => {
-            if (!this._dragging) return Clutter.EVENT_PROPAGATE;
-            this._dragging = false;
-            this._pos = { x: this._widget.x, y: this._widget.y };
-            savePos(this._extDir, this._pos.x, this._pos.y);
-            return Clutter.EVENT_STOP;
-        });
+        header.add_child(this._collapseBtn);
         this._widget.add_child(header);
 
-        // Running label (shown during pipeline)
-        this._runningLabel = new St.Label({ text: '⏳ Running optimizer…', style_class: 'coc-running-label', visible: false });
-        this._widget.add_child(this._runningLabel);
+        // Drag by the title. Motion is tracked on the stage, so fast drags don't drop.
+        title.connect('button-press-event', (_a, event) => {
+            if (event.get_button() !== 1) return Clutter.EVENT_PROPAGATE;
+            const [ex, ey] = event.get_coords();
+            this._dragOffset = [ex - this._widget.x, ey - this._widget.y];
+            this._dragId = global.stage.connect('captured-event', (_s, ev) => {
+                const type = ev.type();
+                if (type === Clutter.EventType.MOTION) {
+                    const [mx, my] = ev.get_coords();
+                    this._widget.set_position(Math.round(mx - this._dragOffset[0]), Math.round(my - this._dragOffset[1]));
+                    return Clutter.EVENT_STOP;
+                }
+                if (type === Clutter.EventType.BUTTON_RELEASE) {
+                    this._endDrag();
+                    this._pos = { x: this._widget.x, y: this._widget.y };
+                    this._savePos();
+                    return Clutter.EVENT_STOP;
+                }
+                return Clutter.EVENT_PROPAGATE;
+            });
+            return Clutter.EVENT_STOP;
+        });
 
-        // Cards container
-        this._cardsBox = new St.BoxLayout({ vertical: true, style_class: '' });
+        this._summaryLbl = new St.Label({ text: '', style_class: 'coc-summary' });
+        this._widget.add_child(this._summaryLbl);
+        this._statusLbl = new St.Label({ text: '', style_class: 'coc-status' });
+        this._widget.add_child(this._statusLbl);
+
+        this._cardsBox = new St.BoxLayout({ vertical: true });
         this._widget.add_child(this._cardsBox);
-
-        // Card actors keyed by resource name
-        this._cards = {};
     }
 
-    // ── schedule loading ─────────────────────────────────────────────────────
-
-    _loadSchedule() {
-        this._schedule = readJSON(SCHEDULE_PATH);
-        this._rebuildCards();
+    _endDrag() {
+        if (this._dragId) {
+            global.stage.disconnect(this._dragId);
+            this._dragId = null;
+        }
     }
 
-    // ── card building ────────────────────────────────────────────────────────
+    _updateHeader() {
+        const sch = this._schedule;
+        if (sch && sch.pool_finish_days) {
+            const pf = sch.pool_finish_days;
+            const parts = [];
+            if (pf.BUILDER != null) parts.push(`Builders ${Math.ceil(pf.BUILDER)}d`);
+            if (pf.LAB != null) parts.push(`Lab ${Math.ceil(pf.LAB)}d`);
+            if (pf.PET != null) parts.push(`Pets ${Math.ceil(pf.PET)}d`);
+            this._summaryLbl.set_text(`Maxed in  ${parts.join(' · ')}`);
+            this._summaryLbl.visible = true;
+        } else {
+            this._summaryLbl.visible = false;
+        }
+
+        let status, cls = 'coc-status';
+        if (this._pipelineBusy) {
+            status = '⏳ Optimizing…';
+        } else if (this._pipelineError) {
+            status = `⚠ ${this._pipelineError}`;
+            cls = 'coc-status coc-status-error';
+        } else if (this._pipelineTimer) {
+            status = 'Re-optimizing shortly…';
+        } else if (sch && !sch._legacy) {
+            status = `Optimized ${fmtAgo(sch.generated_at)}`;
+            const exp = sch.export_timestamp;
+            if (exp && nowSec() - exp > 14 * 86400)
+                status += ` · export ${Math.floor((nowSec() - exp) / 86400)}d old`;
+        } else {
+            status = '';
+        }
+        this._statusLbl.set_text(status);
+        this._statusLbl.style_class = cls;
+        this._statusLbl.visible = !!status;
+        this._recalcBtn.reactive = !this._pipelineBusy;
+        this._recalcBtn.opacity = this._pipelineBusy ? 100 : 255;
+    }
+
+    // ── cards ────────────────────────────────────────────────────────────────
 
     _rebuildCards() {
-        // Clear existing cards
+        if (!this._widget) return;
         this._cardsBox.destroy_all_children();
         this._cards = {};
-
         if (!this._schedule) {
-            const err = new St.Label({ text: 'schedule.json not found', style: 'color:#ff6666;font-size:11px;padding:6px;' });
-            this._cardsBox.add_child(err);
+            this._cardsBox.add_child(new St.Label({
+                text: 'No schedule yet — press ⟳ to optimize.', style_class: 'coc-status coc-status-error',
+            }));
+            this._updateHeader();
             return;
         }
-
         const resources = this._schedule.resources || {};
-
-        for (const res of RESOURCE_ORDER) {
-            const nativeTasks = resources[res] || [];
-            const overrideTasks = this._overrides[res] || [];
-            // Override tasks go first — they're what's actually running now.
-            const tasks = [...overrideTasks, ...nativeTasks];
-            if (!tasks.length) continue;
-            const card = this._buildCard(res, tasks);
+        for (const res of this._resourceOrder) {
+            if (!resources[res] && !this._state.running[res]) continue;
+            const root = new St.BoxLayout({ vertical: true, style_class: 'coc-card' });
+            const top = new St.BoxLayout();
+            top.add_child(new St.Label({ text: prettyResource(res).toUpperCase(), style_class: 'coc-resource-label', x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
+            const pill = new St.Label({ text: '', style_class: 'coc-pill' });
+            top.add_child(pill);
+            root.add_child(top);
+            const content = new St.BoxLayout({ vertical: true });
+            root.add_child(content);
+            const card = { res, root, pill, content, sig: null };
             this._cards[res] = card;
-            this._cardsBox.add_child(card.root);
+            this._cardsBox.add_child(root);
         }
+        this._tick(true);
     }
 
-    _buildCard(resource, tasks) {
-        const root = new St.BoxLayout({ vertical: true, style_class: 'coc-card', style: 'margin-top:5px;' });
-
-        const resLabel = new St.Label({ text: resource, style_class: 'coc-resource-label' });
-        root.add_child(resLabel);
-
-        const content = new St.BoxLayout({ vertical: true });
-        root.add_child(content);
-
-        const card = { root, content, resource, tasks, mode: null };
-        this._renderCardStructure(card);
-        return card;
+    _cardModel(res, ctx) {
+        const run = this._state.running[res];
+        if (run) {
+            const endsAt = run.started_at + run.duration_s;
+            return { mode: 'active', run, endsAt, sig: `active|${run.task_id}|${run.started_at}|${run.duration_s}` };
+        }
+        const queue = this._queueFor(res, ctx.runningIds);
+        if (!queue.length) return { mode: 'empty', sig: 'empty' };
+        const next = queue[0];
+        const blockers = this._blockersOf(next, ctx.pending, ctx.index);
+        const state = blockers.length ? 'waiting' : 'ready';
+        return { mode: 'idle', next, queue, blockers, state, sig: `idle|${next.task_id}|${state}|${queue.slice(1, 3).map(t => t.task_id).join(',')}` };
     }
 
-    // Rebuild the structural layout (buttons, labels) only when the card's
-    // mode (idle/active/done/finished) actually changes — not every tick.
-    _renderCardStructure(card) {
-        const { content, resource, tasks } = card;
-        const resolved = this._resolveCardState(resource, tasks);
-        const { currentTask, nextTask, isIdle, isDone } = resolved;
+    _tick(force = false) {
+        if (!this._widget) return;
+        this._checkCompletions();
+        const ctx = { runningIds: this._runningIds(), pending: this._pendingIds(), index: this._scheduleIndex() };
+        for (const card of Object.values(this._cards)) {
+            const model = this._cardModel(card.res, ctx);
+            const sig = `${model.sig}|${this._collapsed}`;
+            if (force || sig !== card.sig) {
+                card.sig = sig;
+                this._renderCard(card, model);
+            }
+            this._updateCard(card, model);
+        }
+        this._updateHeader();
+    }
 
-        const mode = (!currentTask && !nextTask) ? 'allDone'
-                   : isIdle ? 'idle'
-                   : isDone ? 'done'
-                   : 'active';
-
+    _renderCard(card, model) {
+        const { content, res } = card;
         content.destroy_all_children();
-        card.mode = mode;
-        card.resolved = resolved;
+        card.timeLbl = card.barFill = card.infoLbl = null;
+        const compact = this._collapsed;
+        const setPill = (text, cls = 'coc-pill') => {
+            card.pill.set_text(text);
+            card.pill.style_class = cls;
+            card.pill.visible = !!text;
+        };
 
-        if (mode === 'allDone') {
-            const lbl = new St.Label({ text: 'All done ✓', style_class: 'coc-done-label' });
-            content.add_child(lbl);
+        if (model.mode === 'empty') {
             card.root.style_class = 'coc-card coc-card-idle';
+            setPill('');
+            content.add_child(new St.Label({ text: 'Nothing left to upgrade ✓', style_class: 'coc-muted' }));
             return;
         }
 
-        const task = currentTask || nextTask;
-
-        const nameRow = new St.BoxLayout({ vertical: false });
-        const nameLbl = new St.Label({
-            text: `${task.name}  →  Lv ${task.level}`,
-            style_class: 'coc-task-name',
-            x_expand: true,
-        });
-        nameRow.add_child(nameLbl);
-        content.add_child(nameRow);
-
-        if (mode === 'idle') {
-            card.root.style_class = 'coc-card coc-card-idle';
-            const idleLbl = new St.Label({ text: 'Idle — next up:', style_class: 'coc-idle-label' });
-            content.add_child(idleLbl);
-
-            const btnRow = new St.BoxLayout({ vertical: false, style: 'spacing:6px;margin-top:3px;' });
-
-            const startBtn = new St.Button({ label: '▶ Start', style_class: 'coc-btn-start' });
-            startBtn.connect('clicked', () => this._onStart(resource, nextTask));
-            btnRow.add_child(startBtn);
-
-            const completeBtn = new St.Button({ label: '… Other', style_class: 'coc-btn-complete' });
-            completeBtn.connect('clicked', () => this._onCompleteOther(resource, completeBtn));
-            btnRow.add_child(completeBtn);
-
-            content.add_child(btnRow);
-
-        } else if (mode === 'done') {
-            card.root.style_class = 'coc-card coc-card-idle';
-
-            if (nextTask) {
-                const nextLbl = new St.Label({
-                    text: `✓ Done — next: ${nextTask.name}  →  Lv ${nextTask.level}`,
-                    style_class: 'coc-done-label'
-                });
-                content.add_child(nextLbl);
-
-                const btnRow = new St.BoxLayout({ vertical: false, style: 'spacing:6px;margin-top:3px;' });
-                const startBtn = new St.Button({ label: '▶ Start', style_class: 'coc-btn-start' });
-                startBtn.connect('clicked', () => this._onStart(resource, nextTask));
-                btnRow.add_child(startBtn);
-
-                const otherBtn = new St.Button({ label: '… Other', style_class: 'coc-btn-complete' });
-                otherBtn.connect('clicked', () => this._onCompleteOther(resource, otherBtn));
-                btnRow.add_child(otherBtn);
-
-                content.add_child(btnRow);
-            } else {
-                const doneLbl = new St.Label({ text: 'All done ✓', style_class: 'coc-done-label' });
-                content.add_child(doneLbl);
-            }
-
-        } else {
-            // active
+        if (model.mode === 'active') {
+            const { run } = model;
             card.root.style_class = 'coc-card coc-card-active';
+            setPill('BUSY', 'coc-pill coc-pill-active');
+            content.add_child(new St.Label({ text: `${run.name}  ·  Lv ${run.level}`, style_class: 'coc-task-name' }));
 
-            const timeLbl = new St.Label({ text: '', style_class: 'coc-time-label' });
-            content.add_child(timeLbl);
-            card.timeLbl = timeLbl;
-
-            const BAR_W = 220;
-            const barBg = new St.Widget({
-                style_class: 'coc-progress-bar-bg',
-                width: BAR_W,
-                height: 5,
-                style: 'margin-top:4px;',
-            });
-            const barFill = new St.Widget({
-                style_class: 'coc-progress-bar-fill',
-                width: 2,
-                height: 5,
-            });
+            const barBg = new St.Widget({ style_class: 'coc-progress-bar-bg', width: BAR_W, height: 4 });
+            const barFill = new St.Widget({ style_class: 'coc-progress-bar-fill', width: 0, height: 4 });
             barBg.add_child(barFill);
             content.add_child(barBg);
             card.barFill = barFill;
-            card.barW = BAR_W;
 
-            const actionRow = new St.BoxLayout({ vertical: false, style: 'spacing:6px;margin-top:4px;' });
+            card.timeLbl = new St.Label({ text: '', style_class: 'coc-time-label' });
+            content.add_child(card.timeLbl);
+            if (compact) return;
 
-            const completeNowBtn = new St.Button({ label: '✓ Complete Now', style_class: 'coc-btn-start' });
-            completeNowBtn.connect('clicked', () => this._onCompleteNow(resource, task));
-            actionRow.add_child(completeNowBtn);
-
-            const cancelBtn = new St.Button({ label: '✕ Cancel', style_class: 'coc-btn-complete' });
-            cancelBtn.connect('clicked', () => this._onCancel(resource, task));
-            actionRow.add_child(cancelBtn);
-
-            content.add_child(actionRow);
-
-            const actionRow2 = new St.BoxLayout({ vertical: false, style: 'spacing:6px;margin-top:4px;' });
-
-            const editBtn = new St.Button({ label: '✏ Edit Time', style_class: 'coc-btn-complete' });
-            editBtn.connect('clicked', () => this._toggleEditPanel(card));
-            actionRow2.add_child(editBtn);
-
-            const completeBtn = new St.Button({ label: '… Other', style_class: 'coc-btn-complete' });
-            completeBtn.connect('clicked', () => this._onCompleteOther(resource, completeBtn));
-            actionRow2.add_child(completeBtn);
-
-            content.add_child(actionRow2);
-
-            // Inline edit panel — hidden until "Edit Time" is clicked.
-            // Two separate boxes: days and hours.
-            const editPanel = new St.BoxLayout({ vertical: false, style: 'spacing:5px;margin-top:5px;', visible: false });
-
-            const daysEntry = new St.Entry({
-                style_class: 'coc-dropdown-search',
-                hint_text: 'Days',
-                can_focus: true,
-            });
-            daysEntry.set_width(60);
-            editPanel.add_child(daysEntry);
-
-            const dLbl = new St.Label({ text: 'd', style_class: 'coc-resource-label', y_align: Clutter.ActorAlign.CENTER });
-            editPanel.add_child(dLbl);
-
-            const hoursEntry = new St.Entry({
-                style_class: 'coc-dropdown-search',
-                hint_text: 'Hours',
-                can_focus: true,
-            });
-            hoursEntry.set_width(60);
-            editPanel.add_child(hoursEntry);
-
-            const hLbl = new St.Label({ text: 'h', style_class: 'coc-resource-label', y_align: Clutter.ActorAlign.CENTER });
-            editPanel.add_child(hLbl);
-
-            const saveBtn = new St.Button({ label: '✓ Set', style_class: 'coc-btn-start' });
-            saveBtn.connect('clicked', () => {
-                const d = parseInt(daysEntry.get_text(), 10) || 0;
-                const h = parseInt(hoursEntry.get_text(), 10) || 0;
-                if (d < 0 || h < 0) return;
-                const totalHours = d * 24 + h;
-                this._onEditTime(resource, task, totalHours);
-            });
-            editPanel.add_child(saveBtn);
-
-            content.add_child(editPanel);
-            card.editPanel = editPanel;
-            card.editDaysEntry = daysEntry;
-            card.editHoursEntry = hoursEntry;
-        }
-    }
-
-    // Lightweight per-tick refresh — only updates text/width on existing
-    // widgets when still in 'active' mode. Triggers a full structural
-    // rebuild only when the card's mode has changed (e.g. active -> done).
-    _refreshCard(card) {
-        const resolved = this._resolveCardState(card.resource, card.tasks);
-        const { currentTask, nextTask, isIdle, isDone } = resolved;
-        const mode = (!currentTask && !nextTask) ? 'allDone'
-                   : isIdle ? 'idle'
-                   : isDone ? 'done'
-                   : 'active';
-
-        if (mode !== card.mode) {
-            // If transitioning to 'done', always clear the finished task's
-            // state so it doesn't get stuck. If the pipeline is free, also
-            // auto-complete (patch village & rerun).
-            if ((mode === 'done' || mode === 'allDone') && currentTask) {
-                const key = stateKey(card.resource, currentTask.task_id);
-                delete this._state[key];
-                saveState(this._extDir, this._state);
-                this._clearOverride(card.resource, currentTask);
-
-                if (mode === 'done' && !this._pipelineRunning) {
-                    // Let _onCompleteNow handle this — it will start the
-                    // pipeline and the callback will call _loadSchedule.
-                    this._onCompleteNow(card.resource, currentTask);
-                }
-            }
-            this._renderCardStructure(card);
+            const row = new St.BoxLayout({ style_class: 'coc-btn-row' });
+            row.add_child(this._button('✓ Done', 'coc-btn-primary', () => this._onCompleteNow(res)));
+            row.add_child(this._button('✏ Edit', 'coc-btn', () => this._toggleEdit(card)));
+            row.add_child(this._button('✕ Cancel', 'coc-btn', () => this._onCancel(res)));
+            content.add_child(row);
+            content.add_child(this._buildEditPanel(card, res));
             return;
         }
 
-        card.resolved = resolved;
+        // idle
+        const { next, queue, state } = model;
+        card.root.style_class = state === 'ready' ? 'coc-card coc-card-ready' : 'coc-card coc-card-idle';
+        setPill(state === 'ready' ? 'IDLE' : 'WAITING', state === 'ready' ? 'coc-pill coc-pill-ready' : 'coc-pill');
+        content.add_child(new St.Label({
+            text: `Next: ${next.name}  ·  Lv ${next.level}`, style_class: 'coc-task-name',
+        }));
+        card.infoLbl = new St.Label({ text: '', style_class: 'coc-muted' });
+        content.add_child(card.infoLbl);
+        if (compact) return;
 
-        if (mode === 'active' && card.timeLbl && card.barFill) {
-            const { elapsed, totalSec } = resolved;
-            const remaining = totalSec - elapsed;
-            card.timeLbl.set_text(`⏱ ${fmtDuration(Math.max(0, remaining))}`);
+        const row = new St.BoxLayout({ style_class: 'coc-btn-row' });
+        row.add_child(this._button('▶ Start', 'coc-btn-primary', () => this._onStart(res, next)));
+        const other = this._button('… Other', 'coc-btn', () => this._toggleDropdown(res, other));
+        row.add_child(other);
+        content.add_child(row);
 
-            const pct = Math.min(1, elapsed / totalSec);
-            const fillW = Math.max(2, Math.floor(pct * card.barW));
-            card.barFill.set_width(fillW);
+        const later = queue.slice(1, 3).map(t => `${t.name} ${t.level}`);
+        if (later.length)
+            content.add_child(new St.Label({ text: `Then: ${later.join('  ·  ')}`, style_class: 'coc-then' }));
+    }
+
+    _updateCard(card, model) {
+        const now = nowSec();
+        if (model.mode === 'active' && card.timeLbl) {
+            const { run, endsAt } = model;
+            const remaining = endsAt - now;
+            card.timeLbl.set_text(`${fmtDuration(remaining)} left  ·  done ${fmtClock(endsAt)}`);
+            const pct = run.duration_s > 0 ? Math.min(1, Math.max(0, (now - run.started_at) / run.duration_s)) : 1;
+            card.barFill.set_width(Math.round(pct * BAR_W));
+        } else if (model.mode === 'idle' && card.infoLbl) {
+            const { next, blockers } = model;
+            if (!blockers.length) {
+                card.infoLbl.set_text(`Ready now  ·  takes ${fmtDuration(next.duration_s)}`);
+            } else {
+                const b = blockers[0];
+                const when = b.endsAt ? ` (${fmtDuration(b.endsAt - now)})` : ' (not started)';
+                card.infoLbl.set_text(`Waiting on ${b.name} Lv ${b.level}${when}`);
+            }
         }
     }
 
-    // ── state resolution ─────────────────────────────────────────────────────
+    _button(label, cls, onClick) {
+        const b = new St.Button({ label, style_class: cls, can_focus: true });
+        b.connect('clicked', onClick);
+        return b;
+    }
 
-    _resolveCardState(resource, tasks) {
-        // Find the first task in schedule that has been started (has a timestamp)
-        // If its time has elapsed → isDone. Otherwise → active.
-        // If no task started → isIdle, nextTask = first task.
+    _buildEditPanel(card, res) {
+        const panel = new St.BoxLayout({ style_class: 'coc-edit-panel', visible: false });
+        const mk = (hint) => {
+            const e = new St.Entry({ style_class: 'coc-entry', hint_text: hint, can_focus: true });
+            e.set_width(48);
+            panel.add_child(e);
+            return e;
+        };
+        panel.add_child(new St.Label({ text: 'Left:', style_class: 'coc-muted', y_align: Clutter.ActorAlign.CENTER }));
+        const d = mk('d'), h = mk('h'), m = mk('m');
+        const apply = () => {
+            const v = e => Math.max(0, parseInt(e.get_text(), 10) || 0);
+            const secs = v(d) * 86400 + v(h) * 3600 + v(m) * 60;
+            if (secs > 0) this._onEditTime(res, secs);
+        };
+        for (const e of [d, h, m]) e.clutter_text.connect('activate', apply);
+        panel.add_child(this._button('Set', 'coc-btn-primary', apply));
+        card.editPanel = panel;
+        card.editFirst = d;
+        return panel;
+    }
 
-        for (let i = 0; i < tasks.length; i++) {
-            const task = tasks[i];
-            const key = stateKey(resource, task.task_id);
-            if (this._state[key] !== undefined) {
-                const startedAt = this._state[key];
-                const totalSec = Math.round(task.duration_hours * 3600);
-                const elapsed = nowSec() - startedAt;
-                if (elapsed >= totalSec) {
-                    // Done — next task is i+1
-                    const nextTask = tasks[i + 1] || null;
-                    return { currentTask: task, nextTask, elapsed, totalSec, isIdle: false, isDone: true };
-                } else {
-                    return { currentTask: task, nextTask: null, elapsed, totalSec, isIdle: false, isDone: false };
-                }
+    _toggleEdit(card) {
+        if (!card.editPanel) return;
+        card.editPanel.visible = !card.editPanel.visible;
+        if (card.editPanel.visible) card.editFirst.grab_key_focus();
+    }
+
+    // ── timing / completion ─────────────────────────────────────────────────
+
+    _checkCompletions() {
+        const now = nowSec();
+        let finished = 0;
+        for (const [res, run] of Object.entries(this._state.running)) {
+            if (now >= run.started_at + run.duration_s) {
+                this._finish(res, run, true);
+                finished++;
             }
         }
+        if (finished) this._requestPipeline(0);
+    }
 
-        // Nothing started → idle, show first task as next
-        return { currentTask: null, nextTask: tasks[0] || null, elapsed: 0, totalSec: 0, isIdle: true, isDone: false };
+    // Single place that completes an upgrade: patch the village, drop the timer.
+    // Never depends on the optimizer being idle, so finishes can't get lost.
+    _finish(res, run, notify) {
+        delete this._state.running[res];
+        this._saveState();
+        const dataId = parseInt(run.task_id.split('_')[0], 10);
+        if (!patchVillageLevel(this._paths.village, dataId, run.level))
+            console.warn(`[coc-tracker] could not patch village for ${run.task_id}`);
+        this._completed[run.task_id] = nowSec();
+        if (notify) Main.notify('CoC Tracker', `${prettyResource(res)} finished ${run.name} Lv ${run.level}`);
     }
 
     // ── actions ──────────────────────────────────────────────────────────────
 
-    _onStart(resource, task) {
-        const key = stateKey(resource, task.task_id);
-        this._state[key] = nowSec();
-        saveState(this._extDir, this._state);
-        this._rebuildCards();
+    _onStart(res, task) {
+        if (this._state.running[res]) return;
+        this._state.running[res] = {
+            task_id: task.task_id, name: task.name, level: task.level,
+            duration_s: task.duration_s ?? Math.round(task.duration_hours * 3600),
+            started_at: nowSec(),
+        };
+        this._saveState();
+        this._closeDropdown();
+        this._tick();
+        this._requestPipeline(START_RECALC_DELAY);
     }
 
-    // Like _onStart, but also registers the task as a manual override on this
-    // resource if it isn't already part of its native schedule list — needed
-    // so _resolveCardState can actually find it on subsequent rebuilds, since
-    // the native list is always re-read fresh from schedule.json.
-    _onStartForeign(resource, task) {
-        const nativeTasks = (this._schedule.resources || {})[resource] || [];
-        const isNative = nativeTasks.some(t => t.task_id === task.task_id);
-        if (!isNative) {
-            if (!this._overrides[resource]) this._overrides[resource] = [];
-            const already = this._overrides[resource].some(t => t.task_id === task.task_id);
-            if (!already) {
-                this._overrides[resource].push(task);
-                saveOverrides(this._extDir, this._overrides);
-            }
-        }
-        this._onStart(resource, task);
+    _onCancel(res) {
+        delete this._state.running[res];
+        this._saveState();
+        this._tick();
+        this._requestPipeline(START_RECALC_DELAY);
     }
 
-    // Remove a task from a resource's manual overrides, if present.
-    _clearOverride(resource, task) {
-        if (!this._overrides[resource]) return;
-        const before = this._overrides[resource].length;
-        this._overrides[resource] = this._overrides[resource].filter(t => t.task_id !== task.task_id);
-        if (this._overrides[resource].length !== before) {
-            saveOverrides(this._extDir, this._overrides);
-        }
+    _onCompleteNow(res) {
+        const run = this._state.running[res];
+        if (!run) return;
+        this._finish(res, run, false);
+        this._tick();
+        this._requestPipeline(0);
     }
 
-    _onCancel(resource, task) {
-        const key = stateKey(resource, task.task_id);
-        delete this._state[key];
-        saveState(this._extDir, this._state);
-        this._clearOverride(resource, task);
-        this._rebuildCards();
+    _onEditTime(res, remainingSec) {
+        const run = this._state.running[res];
+        if (!run) return;
+        if (remainingSec > run.duration_s) run.duration_s = remainingSec;
+        run.started_at = nowSec() - (run.duration_s - remainingSec);
+        this._saveState();
+        this._tick(true);
+        this._requestPipeline(START_RECALC_DELAY);
     }
 
-    _toggleEditPanel(card) {
-        if (!card.editPanel) return;
-        card.editPanel.visible = !card.editPanel.visible;
-        if (card.editPanel.visible && card.editDaysEntry) {
-            card.editDaysEntry.grab_key_focus();
-        }
-    }
+    // ── "Other" picker ───────────────────────────────────────────────────────
 
-    // Manually set remaining time on an already-started upgrade. Useful when
-    // the upgrade was actually started earlier but logged late in the widget.
-    // Recomputes the stored start timestamp so the existing countdown math
-    // (elapsed = now - startedAt) just works without any other changes.
-    _onEditTime(resource, task, hoursRemaining) {
-        const key = stateKey(resource, task.task_id);
-        const totalSec = Math.round(task.duration_hours * 3600);
-        const remainingSec = Math.round(hoursRemaining * 3600);
-        const elapsedSec = Math.max(0, totalSec - remainingSec);
-        this._state[key] = nowSec() - elapsedSec;
-        saveState(this._extDir, this._state);
-        this._rebuildCards();
-    }
+    _toggleDropdown(res, anchor) {
+        if (this._dropdown) { this._closeDropdown(); return; }
+        if (!this._schedule || this._state.running[res]) return;
 
-    _onCompleteNow(resource, task) {
-        // Clear its timer state first, then same flow as picking it from "Other"
-        const key = stateKey(resource, task.task_id);
-        delete this._state[key];
-        saveState(this._extDir, this._state);
-        this._clearOverride(resource, task);
-        this._markComplete(task);
-    }
-
-    _onRecalc() {
-        if (this._pipelineRunning) return;
-        this._pipelineRunning = true;
-        this._recalcBtn.set_label('⏳ Running…');
-        this._recalcBtn.reactive = false;
-        this._runningLabel.visible = true;
-
-        runPipeline(() => {
-            this._pipelineRunning = false;
-            this._recalcBtn.set_label('⟳ Recalc');
-            this._recalcBtn.reactive = true;
-            this._runningLabel.visible = false;
-            // NOTE: do NOT clear this._state here — a manual recalc doesn't
-            // complete anything, so any in-progress upgrade timers should
-            // keep running. _resolveCardState already falls back to idle
-            // gracefully if a started task_id no longer exists in the new
-            // schedule.
-            this._loadSchedule();
-        });
-    }
-
-    _onCompleteOther(resource, anchor) {
-        // Close any existing dropdown
-        if (this._dropdownOpen) { this._closeDropdown(); return; }
-
-        const schedule = this._schedule;
-        if (!schedule) return;
-
-        // Collect all tasks from all resources as options
-        const allTasks = [];
-        for (const res of RESOURCE_ORDER) {
-            const tasks = (schedule.resources || {})[res] || [];
+        const runningIds = this._runningIds();
+        const pending = this._pendingIds();
+        const options = [];
+        for (const [r, tasks] of Object.entries(this._schedule.resources || {})) {
+            if (poolOf(r) !== poolOf(res)) continue;           // lab research can't go on a builder
             for (const t of tasks) {
-                allTasks.push({ ...t, resource: res });
+                if (runningIds.has(t.task_id) || this._completed[t.task_id]) continue;
+                if ((t.deps || []).some(d => pending.has(d))) continue;  // prerequisites not done
+                options.push(t);
             }
         }
-        if (!allTasks.length) return;
-
-        // Alphabetical by name, then level ascending within same name
-        allTasks.sort((a, b) => {
-            const nameCmp = a.name.localeCompare(b.name);
-            if (nameCmp !== 0) return nameCmp;
-            return a.level - b.level;
+        // Best-first: what the optimizer wants to start soonest.
+        options.sort((a, b) => a.start_s - b.start_s || a.name.localeCompare(b.name));
+        // Several instances of the same building/level are interchangeable — show one.
+        const seen = new Set();
+        const unique = options.filter(t => {
+            const k = `${t.name}|${t.level}`;
+            if (seen.has(k)) return false;
+            seen.add(k);
+            return true;
         });
 
-        // Build dropdown
-        const dropdown = new St.BoxLayout({
-            vertical: true,
-            style_class: 'coc-dropdown-bg',
-            reactive: true,
-        });
-        dropdown.set_width(250);
-
-        // Search entry
-        const searchEntry = new St.Entry({
-            style_class: 'coc-dropdown-search',
-            hint_text: 'Search…',
-            can_focus: true,
-        });
-        dropdown.add_child(searchEntry);
-
-        const scroll = new St.ScrollView({ style: 'max-height:300px;' });
-        const innerBox = new St.BoxLayout({ vertical: true });
-        scroll.set_child(innerBox);
+        const dropdown = new St.BoxLayout({ vertical: true, style_class: 'coc-dropdown-bg', reactive: true });
+        dropdown.set_width(WIDGET_W - 10);
+        const search = new St.Entry({ style_class: 'coc-entry', hint_text: `Search ${unique.length} available…`, can_focus: true });
+        dropdown.add_child(search);
+        const scroll = new St.ScrollView({ style: 'max-height: 320px;', hscrollbar_policy: St.PolicyType.NEVER });
+        const inner = new St.BoxLayout({ vertical: true });
+        scroll.set_child(inner);
         dropdown.add_child(scroll);
 
-        const renderItems = (filterText) => {
-            innerBox.destroy_all_children();
-            const ft = filterText.trim().toLowerCase();
-            const filtered = ft
-                ? allTasks.filter(t => t.name.toLowerCase().includes(ft))
-                : allTasks;
-
-            for (const task of filtered) {
-                const label = `${task.name} Lv${task.level}  (${task.resource})`;
-                const item = new St.Button({ label, style_class: 'coc-dropdown-item', x_align: Clutter.ActorAlign.START });
-                item.connect('clicked', () => {
-                    const targetCard = this._cards[resource];
-                    if (targetCard && targetCard.mode === 'active') {
-                        this._closeDropdown();
-                        Main.notify('CoC Tracker',
-                            `${resource} is busy — cancel its current upgrade first.`);
-                        return;
-                    }
-                    // Start the override timer BEFORE closing dropdown,
-                    // so the rebuild isn't fighting with dropdown destruction.
-                    this._onStartForeign(resource, task);
-                    this._closeDropdown();
-                });
-                innerBox.add_child(item);
+        const render = (q) => {
+            inner.destroy_all_children();
+            const ft = q.trim().toLowerCase();
+            const list = ft ? unique.filter(t => t.name.toLowerCase().includes(ft)) : unique;
+            if (!list.length) {
+                inner.add_child(new St.Label({ text: 'Nothing available', style_class: 'coc-muted' }));
+                return;
+            }
+            for (const t of list.slice(0, 80)) {
+                const item = new St.Button({ style_class: 'coc-dropdown-item', x_expand: true, x_align: Clutter.ActorAlign.FILL });
+                const row = new St.BoxLayout({ x_expand: true });
+                row.add_child(new St.Label({ text: `${t.name}  Lv ${t.level}`, x_expand: true }));
+                row.add_child(new St.Label({ text: fmtDuration(t.duration_s), style_class: 'coc-muted' }));
+                item.set_child(row);
+                item.connect('clicked', () => this._onStart(res, t));
+                inner.add_child(item);
             }
         };
-
-        searchEntry.get_clutter_text().connect('text-changed', () => {
-            renderItems(searchEntry.get_text());
+        search.clutter_text.connect('text-changed', () => render(search.get_text()));
+        search.clutter_text.connect('key-press-event', (_a, ev) => {
+            if (ev.get_key_symbol() === Clutter.KEY_Escape) {
+                this._closeDropdown();
+                return Clutter.EVENT_STOP;
+            }
+            return Clutter.EVENT_PROPAGATE;
         });
+        render('');
 
-        renderItems('');
-
-        // Position near anchor
         const [ax, ay] = anchor.get_transformed_position();
-        dropdown.x = ax;
-        dropdown.y = ay + anchor.height + 4;
-
+        const [wx] = this._widget.get_transformed_position();
+        dropdown.set_position(Math.round(wx + 5), Math.round(ay + anchor.height + 4));
         Main.layoutManager._backgroundGroup.add_child(dropdown);
-        this._dropdownOpen = dropdown;
-        searchEntry.grab_key_focus();
+        this._dropdown = dropdown;
+        search.grab_key_focus();
     }
 
     _closeDropdown() {
-        if (this._dropdownOpen) {
-            this._dropdownOpen.destroy();
-            this._dropdownOpen = null;
-        }
+        this._dropdown?.destroy();
+        this._dropdown = null;
     }
 
-    _markComplete(task) {
-        // Parse data ID from task_id (format: "28000000_66_0")
-        const dataId = parseInt(task.task_id.split('_')[0], 10);
-        const patched = patchVillageLevel(VILLAGE_PATH, dataId, task.level);
-        if (!patched) {
-            log(`[coc-tracker] Could not patch village_export for dataId=${dataId}`);
-        }
-        // Re-run pipeline
-        this._pipelineRunning = true;
-        this._recalcBtn.set_label('⏳ Running…');
-        this._recalcBtn.reactive = false;
-        this._runningLabel.visible = true;
+    // ── optimizer runs ───────────────────────────────────────────────────────
 
-        runPipeline(() => {
-            this._pipelineRunning = false;
-            this._recalcBtn.set_label('⟳ Recalc');
-            this._recalcBtn.reactive = true;
-            this._runningLabel.visible = false;
-            // NOTE: do NOT clear this._state here — other resources' running
-            // timers are unaffected by this one task completing. The caller
-            // (_onCompleteNow / natural-finish path) already removed this
-            // specific task's own state key before calling _markComplete.
-            this._loadSchedule();
+    // Debounced + coalesced: a request while a run is in flight triggers exactly one
+    // more run afterwards, so the final schedule always reflects the latest state.
+    _requestPipeline(delaySec) {
+        if (this._pipelineTimer) {
+            GLib.source_remove(this._pipelineTimer);
+            this._pipelineTimer = null;
+        }
+        if (delaySec <= 0) {
+            this._runPipelineNow();
+            return;
+        }
+        this._pipelineTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, delaySec, () => {
+            this._pipelineTimer = null;
+            this._runPipelineNow();
+            return GLib.SOURCE_REMOVE;
         });
+        this._updateHeader();
     }
 
-    // ── tick loop ────────────────────────────────────────────────────────────
+    _runPipelineNow() {
+        if (this._pipelineBusy) {
+            this._pipelineRerun = true;
+            return;
+        }
+        this._pipelineBusy = true;
+        this._pipelineError = null;
+        this._updateHeader();
 
-    _startTick() {
-        this._timerSrc = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 5, () => {
-            for (const res of Object.keys(this._cards)) {
-                this._refreshCard(this._cards[res]);
+        const done = (ok, output) => {
+            if (!this._widget) return;   // disabled meanwhile
+            this._pipelineBusy = false;
+            if (!ok) {
+                const lines = output.trim().split('\n').filter(l => l.trim());
+                const last = lines.reverse().find(l => /fail|error/i.test(l)) || lines[0] || 'unknown error';
+                this._pipelineError = `Optimizer failed: ${last.replace(/^.*Pipeline failed:\s*/, '').slice(0, 80)}`;
+                console.error(`[coc-tracker] pipeline failed:\n${output}`);
             }
-            return GLib.SOURCE_CONTINUE;
-        });
+            this._loadSchedule();
+            if (this._pipelineRerun) {
+                this._pipelineRerun = false;
+                this._runPipelineNow();
+            }
+        };
+
+        try {
+            const launcher = new Gio.SubprocessLauncher({
+                flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_MERGE,
+            });
+            launcher.set_cwd(this._pipelineCwd);
+            launcher.setenv('COC_STATE_FILE', this._paths.state, true);
+            launcher.setenv('COC_SCHEDULE_FILE', this._paths.schedule, true);
+            launcher.setenv('PYTHONUNBUFFERED', '1', true);
+            const proc = launcher.spawnv(this._pipelineCmd);
+            proc.communicate_utf8_async(null, null, (p, res) => {
+                let out = '';
+                try {
+                    [, out] = p.communicate_utf8_finish(res);
+                } catch (e) {
+                    out = String(e);
+                }
+                done(p.get_successful(), out || '');
+            });
+        } catch (e) {
+            done(false, String(e));
+        }
     }
 }

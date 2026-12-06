@@ -136,7 +136,13 @@ class MetadataCache:
             for json_file in json_files:
                 stat = json_file.stat()
                 key_data.append(f"{json_file.name}:{stat.st_mtime}")
-        
+
+        # Parser/model code changes must invalidate the cache too.
+        project_root = Path(__file__).parent
+        for src in sorted([project_root / "models.py", *(project_root / "parsers").glob("*.py")]):
+            if src.exists():
+                key_data.append(f"{src.name}:{src.stat().st_mtime}")
+
         return hashlib.md5("|".join(key_data).encode()).hexdigest()
 
 class TaskCache:

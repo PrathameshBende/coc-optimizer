@@ -310,7 +310,7 @@ export default class CoCTracker extends Extension {
 
     _buildWidget() {
         this._widget = new St.BoxLayout({
-            vertical: true, style_class: 'coc-widget', reactive: true,
+            orientation: Clutter.Orientation.VERTICAL, style_class: 'coc-widget', reactive: true,
             x: this._pos.x, y: this._pos.y,
         });
         this._widget.set_width(WIDGET_W);
@@ -364,7 +364,7 @@ export default class CoCTracker extends Extension {
         this._statusLbl = new St.Label({ text: '', style_class: 'coc-status' });
         this._widget.add_child(this._statusLbl);
 
-        this._cardsBox = new St.BoxLayout({ vertical: true });
+        this._cardsBox = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL });
         this._widget.add_child(this._cardsBox);
     }
 
@@ -428,13 +428,13 @@ export default class CoCTracker extends Extension {
         const resources = this._schedule.resources || {};
         for (const res of this._resourceOrder) {
             if (!resources[res] && !this._state.running[res]) continue;
-            const root = new St.BoxLayout({ vertical: true, style_class: 'coc-card' });
+            const root = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, style_class: 'coc-card' });
             const top = new St.BoxLayout();
             top.add_child(new St.Label({ text: prettyResource(res).toUpperCase(), style_class: 'coc-resource-label', x_expand: true, y_align: Clutter.ActorAlign.CENTER }));
             const pill = new St.Label({ text: '', style_class: 'coc-pill' });
             top.add_child(pill);
             root.add_child(top);
-            const content = new St.BoxLayout({ vertical: true });
+            const content = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL });
             root.add_child(content);
             const card = { res, root, pill, content, sig: null };
             this._cards[res] = card;
@@ -686,12 +686,12 @@ export default class CoCTracker extends Extension {
             return true;
         });
 
-        const dropdown = new St.BoxLayout({ vertical: true, style_class: 'coc-dropdown-bg', reactive: true });
+        const dropdown = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL, style_class: 'coc-dropdown-bg', reactive: true });
         dropdown.set_width(WIDGET_W - 10);
         const search = new St.Entry({ style_class: 'coc-entry', hint_text: `Search ${unique.length} available…`, can_focus: true });
         dropdown.add_child(search);
         const scroll = new St.ScrollView({ style: 'max-height: 320px;', hscrollbar_policy: St.PolicyType.NEVER });
-        const inner = new St.BoxLayout({ vertical: true });
+        const inner = new St.BoxLayout({ orientation: Clutter.Orientation.VERTICAL });
         scroll.set_child(inner);
         dropdown.add_child(scroll);
 

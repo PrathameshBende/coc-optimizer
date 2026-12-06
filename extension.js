@@ -247,10 +247,23 @@ export default class CoCTracker extends Extension {
     }
 
     // Upgrades already running in-game (from the export's timers) become tracked timers.
+    // Also refreshes running entries from newer data (e.g. a building that was "Unknown"
+    // before the game data knew it), keeping the same finish time.
     _adoptGameTimers() {
         const running = this._state.running;
         const runningIds = this._runningIds();
         let changed = false;
+        for (const [res, run] of Object.entries(running)) {
+            const t = ((this._schedule.resources || {})[res] || []).find(x => x.task_id === run.task_id && x.locked);
+            if (!t) continue;
+            const endsAt = run.started_at + run.duration_s;
+            if (t.name !== run.name) { run.name = t.name; changed = true; }
+            if (t.duration_s && t.duration_s > run.duration_s && t.source === 'game') {
+                run.duration_s = t.duration_s;
+                run.started_at = endsAt - t.duration_s;
+                changed = true;
+            }
+        }
         for (const [res, tasks] of Object.entries(this._schedule.resources || {})) {
             if (running[res]) continue;
             const t = tasks.find(x => x.locked && x.source === 'game');
